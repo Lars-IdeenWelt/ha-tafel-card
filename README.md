@@ -12,7 +12,21 @@ Getestet mit Home Assistant 2026.12.
 
 **Von Hand:** `dist/tafel-card.js` nach `/config/www/` kopieren. Dann unter *Einstellungen → Dashboards → Menü → Ressourcen* `/local/tafel-card.js` als *JavaScript-Modul* eintragen und den Browser neu laden.
 
-Danach im Dashboard *Karte hinzufügen* und nach „Tafel“ suchen. Alles lässt sich im visuellen Editor einstellen. Eine ganze Beispielansicht liegt in [`beispiele/dashboard.yaml`](beispiele/dashboard.yaml).
+Eine ganze Beispielansicht liegt in [`beispiele/dashboard.yaml`](beispiele/dashboard.yaml).
+
+## Einrichten ohne YAML
+
+Im Dashboard *Karte hinzufügen* und nach „Tafel“ suchen.
+
+**Button:** Gerät auswählen, Farben und Sub-Buttons werden passend vorgeschlagen. Danach antippen, was du ändern willst: den Button, einen Sub-Button oder das Plus.
+
+![Editor für einen Button](bilder/editor-button.png)
+
+**Raumleiste:** Räume ankreuzen (sie kommen aus den Bereichen in Home Assistant) oder von Hand anlegen. Ein Tipp auf den Raum öffnet sein Pop-up zum Gestalten: Teile hinzufügen, antippen zum Ändern, gedrückt halten zum Verschieben.
+
+![Editor für ein Pop-up](bilder/editor-popup.png)
+
+Seltene Einstellungen stehen unter *Mehr Optionen*. Alles Weitere hier ist nur für YAML nötig.
 
 ## Karte: `custom:tafel-card`
 
@@ -64,6 +78,7 @@ Die erste passende Regel gilt. Mehrere Bedingungen in einer Regel müssen alle z
 | `state`, `state_not` | Zustand ist / ist nicht, mehrere mit Komma: `cleaning, returning` |
 | `above`, `below` | Zahlenwert über / unter |
 | `entity`, `attribute` | Andere Entität oder ein Attribut prüfen |
+| `area` | ID eines Bereichs: Die Regel passt, sobald dort ein Licht den Zustand hat, z. B. `area: kueche` mit `state: "on"` |
 | `color`, `text_color`, `blink` | Farbe, Schriftfarbe, Blinken |
 | `icon` | Anderes Icon |
 | `text` | Anderer Statustext (nur Hauptkarte) |
@@ -85,13 +100,15 @@ Die erste passende Regel gilt. Mehrere Bedingungen in einer Regel müssen alle z
 
 Ohne `tap_action` schaltet der Button seine `entity` direkt um (Licht, Schalter, Ventilator, Rollo …), drückt Taster und startet Skripte und Szenen. Für andere Geräte, z. B. Schlösser und Alarmanlagen, muss die Aktion angegeben werden.
 
-Aktionen: `perform-action`, `toggle`, `popup`, `navigate`, `url`, `more-info`, `none`.
+Aktionen: `perform-action`, `toggle`, `popup`, `navigate`, `url`, `more-info`, `none` und `step` (Heizung um `step` Grad verstellen, z. B. `step: 0.5`).
+
+Verlangt deine Alarmanlage einen Code, muss er in der Aktion unter `data` als `code` stehen. Er ist dann für jeden lesbar, der das Dashboard bearbeiten kann.
 
 ## Fenster: `popup`
 
 ![Fenster](bilder/fenster.png)
 
-Räume, Sub-Buttons und ganze Karten können ein Fenster öffnen, das aus dem Button herauswächst. Anlegen geht im visuellen Editor ganz unten unter *Fenster*.
+Räume, Sub-Buttons und ganze Karten können ein Fenster öffnen, das aus dem Button herauswächst.
 
 ```yaml
 popup:

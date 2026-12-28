@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -52,7 +52,26 @@ function rawValue(hass, entity, attribute) {
   return attribute ? st.attributes[attribute] : st.state;
 }
 
+/** Alle Lichter eines Bereichs, zwischengespeichert bis sich die Geräteliste ändert. */
+let areaCache = {};
+function areaLights(hass, area) {
+  if (areaCache.entities !== hass.entities || areaCache.devices !== hass.devices)
+    areaCache = { entities: hass.entities, devices: hass.devices, lights: {} };
+  if (!areaCache.lights[area])
+    areaCache.lights[area] = Object.values(hass.entities || {})
+      .filter((e) => {
+        const device = e.device_id && hass.devices && hass.devices[e.device_id];
+        return e.entity_id.startsWith("light.") && !e.hidden && (e.area_id || (device && device.area_id)) === area;
+      })
+      .map((e) => e.entity_id);
+  return areaCache.lights[area];
+}
+
 function ruleMatches(hass, rule, defaultEntity) {
+  if (rule.area) {
+    const { area, ...rest } = rule;
+    return areaLights(hass, area).some((entity) => ruleMatches(hass, { ...rest, entity }));
+  }
   const entity = rule.entity || defaultEntity;
   if (!entity) return false;
   const value = rawValue(hass, entity, rule.attribute);
@@ -97,6 +116,13 @@ function resolveText(hass, src, defaultEntity) {
 }
 
 /** Alle in der Konfiguration genannten Entitäten einsammeln. */
+/** Bereiche, die in Farbregeln vorkommen. */
+const collectAreas = (config) =>
+  [config, ...["rooms", "sub_buttons", "expand_buttons"].flatMap((k) => list(config[k]))]
+    .flatMap((n) => list(n && n.color_rules))
+    .filter((r) => r && r.area)
+    .map((r) => r.area);
+
 function collectEntities(node, out = new Set()) {
   if (Array.isArray(node)) node.forEach((n) => collectEntities(n, out));
   else if (node && typeof node === "object") {
@@ -137,6 +163,14 @@ async function runAction(el, hass, action, entity) {
       const [domain, service] = String(action.perform_action || action.service || "").split(".");
       if (!domain || !service) throw new Error("perform_action fehlt");
       return hass.callService(domain, service, action.data || action.service_data || {}, action.target);
+    }
+    case "step": {
+      // Heizung um einen Schritt wärmer oder kälter stellen
+      const id = action.entity || entity;
+      const a = (hass.states[id] || { attributes: {} }).attributes;
+      if (typeof a.temperature !== "number") throw new Error("Keine Zieltemperatur eingestellt");
+      const temperature = Math.min(a.max_temp ?? 35, Math.max(a.min_temp ?? 5, a.temperature + Number(action.step)));
+      return hass.callService("climate", "set_temperature", { temperature }, { entity_id: id });
     }
     case "navigate":
       history[action.navigation_replace ? "replaceState" : "pushState"](null, "", action.navigation_path);
@@ -214,7 +248,7 @@ const STYLE = `
   .top { display: flex; align-items: center; gap: 10px; min-height: 46px; }
   .main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; text-align: left; padding: 0; border-radius: 10px; }
   .main.idle { cursor: default; }
-  .main > ha-icon { --mdc-icon-size: 30px; flex: none; }
+  .main > ha-icon, .main > ha-state-icon { --mdc-icon-size: 30px; flex: none; }
   .text { flex: 1; min-width: 0; }
   .name, .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .name { font-size: 18px; font-weight: 700; line-height: 1.25; }
@@ -233,6 +267,15 @@ const STYLE = `
   .chev ha-icon { display: block; transition: transform .2s; }
   .chev.open ha-icon { transform: rotate(180deg); }
   .off { opacity: .7; }
+  .light { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); }
+  .btn.add { background: none; border: 2px dashed currentColor; }
+  .btn.selected { outline: 3px solid currentColor; outline-offset: 2px; }
+  .btn.drag { opacity: .5; }
+  .top.wrap { flex-wrap: wrap; } .top.wrap .main { flex: 1 1 170px; } .top.wrap .subs { flex: 0 1 auto; flex-wrap: wrap; }
+  :host([compact]) .card { padding: 12px 6px; }
+  :host([compact]) .top, :host([compact]) .main { flex-direction: column; gap: 6px; text-align: center; width: 100%; }
+  :host([compact]) .text { width: 100%; } :host([compact]) .name { font-size: 14px; } :host([compact]) .sub { font-size: 13px; }
+  :host([compact]) .value { font-size: 20px; }
   .blink { animation: blink 1s ease-in-out infinite; }
   .ok { animation: ok .5s ease-out; }
   @keyframes blink { 50% { filter: brightness(1.45); box-shadow: 0 0 0 4px color-mix(in srgb, var(--bg, ${RED}) 40%, transparent); } }
@@ -290,6 +333,12 @@ function areaCards(hass, area) {
     .sort((a, b) => order.indexOf(a.split(".")[0]) - order.indexOf(b.split(".")[0]) || a.localeCompare(b))
     .map((entity) => ({ type: "tile", entity, grid_options: { columns: 6 } }));
 }
+
+/** Breite einer Karte im Pop-up in Zwölfteln. */
+const columnsOf = (cfg) => {
+  const cols = Number(cfg.grid_options && cfg.grid_options.columns);
+  return cols ? Math.min(12, Math.max(1, cols)) : 12;
+};
 
 let popupCount = 0;
 
@@ -355,8 +404,8 @@ class TafelPopup extends HTMLElement {
     if (this._closed) return;
     const create = (cfg) => {
       const card = helpers.createCardElement(cfg);
-      const cols = Number(cfg.grid_options && cfg.grid_options.columns);
-      card.style.gridColumn = `span ${cols ? Math.min(12, Math.max(1, cols)) : 12}`;
+      card.style.gridColumn = `span ${columnsOf(cfg)}`;
+      card.toggleAttribute("compact", columnsOf(cfg) <= 3);
       card.hass = this._host._hass;
       // Nachgeladene Karten (z. B. aus HACS) bitten so um einen Neuaufbau.
       card.addEventListener(
@@ -495,6 +544,15 @@ class TafelPopup extends HTMLElement {
 
 /* ---------- Button (Sub-Button und Raum) ---------- */
 
+function plusButton(label, onClick) {
+  const icon = document.createElement("ha-icon");
+  icon.icon = "mdi:plus";
+  const el = h("button", "btn add", icon);
+  el.setAttribute("aria-label", label);
+  el.addEventListener("click", onClick);
+  return el;
+}
+
 class TafelButton {
   /** opts: { fallbackEntity, defaultColor, opacity, onHint } */
   constructor(host, config, opts = {}) {
@@ -504,6 +562,7 @@ class TafelButton {
     this.icon = document.createElement("ha-icon");
     this.label = h("span");
     this.el = h("button", "btn press", this.icon, this.label);
+    if (opts.selected) this.el.classList.add("selected");
     bindPress(this.el, () => this.tap(), () => this.hold());
   }
 
@@ -547,6 +606,7 @@ class TafelButton {
   }
 
   async tap() {
+    if (this.opts.onEdit) return this.opts.onEdit();
     const hass = this.host._hass;
     if (!hass) return;
     // Die Aktion wird beim Tippen frisch bestimmt, damit sie zum aktuellen Zustand passt.
@@ -607,6 +667,7 @@ class TafelButton {
   }
 
   hold() {
+    if (this.opts.onEdit) return;
     // Hat das Antippen schon eine andere Aufgabe, öffnet langes Drücken das Fenster.
     const busy = this.config.tap_action && this.config.tap_action.action !== "popup";
     const action = this.config.hold_action || { action: this.config.popup && busy ? "popup" : "more-info" };
@@ -631,7 +692,7 @@ class TafelBase extends HTMLElement {
       !old ||
       old.locale !== hass.locale ||
       old.formatEntityState !== hass.formatEntityState ||
-      [...this._entities].some((e) => old.states[e] !== hass.states[e]);
+      [...this._entities, ...this._areas.flatMap((a) => areaLights(hass, a))].some((e) => old.states[e] !== hass.states[e]);
     if (changed) this._update();
     if (this._popup && !this._popup._closed) this._popup.update();
   }
@@ -652,15 +713,18 @@ class TafelBase extends HTMLElement {
 
 /* ---------- Karte ---------- */
 
+/** Startwert aus der Kartenauswahl. Solange er unverändert ist, fragt der Editor nach dem Gerät. */
+const FRESH_CARD = { name: "Neuer Button", icon: "mdi:gesture-tap-button", color: BLUE };
+const isFreshCard = (c) =>
+  c.name === FRESH_CARD.name && !c.entity && !c.popup && !c.tap_action && !list(c.sub_buttons).length && !list(c.color_rules).length;
+
 class TafelCard extends TafelBase {
   static getConfigElement() {
     return document.createElement("tafel-card-editor");
   }
 
-  static getStubConfig(hass, entities) {
-    const all = entities && entities.length ? entities : Object.keys((hass && hass.states) || {});
-    const entity = all.find((e) => /^(light|switch|vacuum)\./.test(e)) || all[0] || "sun.sun";
-    return { entity, color: BLUE, sub_buttons: [] };
+  static getStubConfig() {
+    return { ...FRESH_CARD };
   }
 
   setConfig(config) {
@@ -670,6 +734,7 @@ class TafelCard extends TafelBase {
     });
     this._config = config;
     this._entities = collectEntities(config);
+    this._areas = collectAreas(config);
     this._build();
     if (this._hass) this._update();
   }
@@ -689,12 +754,18 @@ class TafelCard extends TafelBase {
     this._sub = h("span", "sub");
     this._badge = h("span", "badge");
     this._value = h("span", "value");
-    this._main = h("button", "main press", this._icon, h("span", "text", this._name, this._sub), this._badge, this._value);
+    this._stateIcon = document.createElement("ha-state-icon");
+    this._main = h("button", "main press", this._icon, this._stateIcon, h("span", "text", this._name, this._sub), this._badge, this._value);
     this._main.classList.toggle("idle", this._tapAction().action === "none");
-    bindPress(this._main, () => this._tap(), () => this._hold());
+    // Im Editor wählt Antippen nur aus: { selected, onEdit, onSort, plus }
+    const edit = this.editing;
+    if (edit) bindPress(this._main, () => edit.onEdit("main"), () => {});
+    else bindPress(this._main, () => this._tap(), () => this._hold());
 
-    const make = (cfg) =>
+    const make = (key) => (cfg, i) =>
       new TafelButton(this, cfg, {
+        onEdit: edit && (() => edit.onEdit(key, i)),
+        selected: edit && edit.selected === `${key},${i}`,
         fallbackEntity: c.entity,
         opacity: 100,
         onHint: (text) => {
@@ -702,15 +773,18 @@ class TafelCard extends TafelBase {
           this._update();
         },
       });
-    const subs = list(c.sub_buttons).filter(Boolean).map(make);
-    const extra = list(c.expand_buttons).filter(Boolean).map(make);
+    const subs = list(c.sub_buttons).filter(Boolean).map(make("sub_buttons"));
+    const extra = list(c.expand_buttons).filter(Boolean).map(make("expand_buttons"));
     this._buttons = [...subs, ...extra];
 
     const top = h("div", "top", this._main);
     this._card = h("div", "card", top);
-    if (subs.length) {
+    if (subs.length || (edit && edit.plus)) {
       const inRow = c.sub_button_layout === "row";
       const box = h("div", inRow ? "row" : "subs", ...subs.map((b) => b.el));
+      if (edit && edit.plus) box.append(plusButton("Sub-Button hinzufügen", () => edit.onEdit("plus")));
+      if (edit) top.classList.add("wrap");
+      if (edit && edit.onSort) sortable(subs.map((b) => b.el), (order) => edit.onSort("sub_buttons", order));
       (inRow ? this._card : top).append(box);
     }
     if (extra.length) {
@@ -722,7 +796,7 @@ class TafelCard extends TafelBase {
       this._chev.addEventListener("click", () => this._toggleExpand());
       top.append(this._chev);
       this._card.append(this._extra);
-      this._setExpand(!!this._open);
+      this._setExpand(!!this._open || !!edit);
     } else {
       this._chev = this._extra = undefined;
     }
@@ -812,8 +886,13 @@ class TafelCard extends TafelBase {
     const fg = rule.text_color || c.text_color;
     this._card.style.color = fg ? cssColor(fg) : textOn(color, this);
     this._card.classList.toggle("blink", !!rule.blink);
+    this._card.classList.toggle("light", textOn(color, this) !== "#ffffff");
 
-    setIcon(this._icon, rule.icon || c.icon || (st && st.attributes.icon) || "mdi:information-outline");
+    // Ohne eigenes Symbol zeichnet Home Assistant das passende zum Gerät.
+    const icon = rule.icon || c.icon || (st ? "" : "mdi:information-outline");
+    setIcon(this._icon, icon);
+    this._stateIcon.hidden = !!icon;
+    if (!icon) Object.assign(this._stateIcon, { hass, stateObj: st });
     setText(this._name, c.name || (st && st.attributes.friendly_name) || c.entity || "");
     let sub;
     if (this._hint) sub = this._hint;
@@ -843,6 +922,8 @@ const BAR_STYLE = `
   .bar::-webkit-scrollbar { display: none; }
   .bar .btn { flex: 1 0 auto; height: 56px; border-radius: 16px; font-size: 16px; padding: 0 16px;
     backdrop-filter: blur(var(--tafel-blur, 5px)); -webkit-backdrop-filter: blur(var(--tafel-blur, 5px)); }
+  .bar.wrap { flex-wrap: wrap; overflow: visible; } .bar.wrap .btn { flex: 0 1 auto; }
+  .bar .btn.selected { outline-color: var(--primary-text-color); }
   :host(.fixed) .bar { position: fixed; z-index: 4; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); left: 8px; right: 8px; }
 `;
 
@@ -856,18 +937,16 @@ function closestDeep(el, selector) {
   return null;
 }
 
+const FRESH_ROOMS = [{ name: "Wohnzimmer", icon: "mdi:sofa" }, { name: "Küche", icon: "mdi:fridge" }];
+const isFreshBar = (c) => !list(c.rooms).length || JSON.stringify(c.rooms) === JSON.stringify(FRESH_ROOMS);
+
 class TafelRaumleiste extends TafelBase {
   static getConfigElement() {
     return document.createElement("tafel-raumleiste-editor");
   }
 
   static getStubConfig() {
-    return {
-      rooms: [
-        { name: "Wohnzimmer", icon: "mdi:sofa", tap_action: { action: "navigate", navigation_path: "#wohnzimmer" } },
-        { name: "Küche", icon: "mdi:fridge", tap_action: { action: "navigate", navigation_path: "#kueche" } },
-      ],
-    };
+    return { rooms: FRESH_ROOMS.map((r) => ({ ...r })) };
   }
 
   constructor() {
@@ -879,14 +958,22 @@ class TafelRaumleiste extends TafelBase {
     if (!config || !Array.isArray(config.rooms)) throw new Error("rooms muss eine Liste sein");
     this._config = config;
     this._entities = collectEntities(config);
+    this._areas = collectAreas(config);
     const opacity = Math.min(100, Math.max(10, Number(config.opacity ?? 74)));
-    this._buttons = config.rooms.filter(Boolean).map((room) => {
+    const edit = this.editing;
+    this._buttons = config.rooms.filter(Boolean).map((room, i) => {
       const cfg = { ...room };
       // Ohne eigene Regeln: Licht an = gelb
       if (cfg.entity && !cfg.color_rules) cfg.color_rules = [{ state: "on", color: config.active_color || YELLOW }];
-      return new TafelButton(this, cfg, { defaultColor: config.color || BLUE, opacity, alwaysLabel: true, popupPosition: "button" });
+      return new TafelButton(this, cfg, { defaultColor: config.color || BLUE, opacity, alwaysLabel: true, popupPosition: "button",
+        onEdit: edit && (() => edit.onEdit("rooms", i)), selected: edit && edit.selected === i });
     });
     this._bar = h("div", "bar", ...this._buttons.map((b) => b.el));
+    if (edit) {
+      this._bar.classList.add("wrap");
+      if (edit.plus) this._bar.append(plusButton("Raum hinzufügen", () => edit.onEdit("plus")));
+      if (edit.onSort) sortable(this._buttons.map((b) => b.el), edit.onSort);
+    }
     this._bar.style.setProperty("--tafel-blur", `${Number(config.blur ?? 5)}px`);
     const style = document.createElement("style");
     style.textContent = STYLE + BAR_STYLE;
@@ -960,14 +1047,230 @@ class TafelRaumleiste extends TafelBase {
   }
 }
 
-/* ---------- Visueller Editor ---------- */
+/* ---------- Vorschläge und Aktionen je Geräteart ---------- */
+
+const domainOf = (entity) => String(entity || "").split(".")[0];
+const callFor = (entity, service, data) => ({
+  action: "perform-action",
+  perform_action: service.includes(".") ? service : `${domainOf(entity)}.${service}`,
+  target: { entity_id: entity },
+  ...(data ? { data } : {}),
+});
+
+/** need = Bit in supported_features, ohne das Home Assistant die Aktion ablehnt. */
+const act = (label, icon, service, more = {}) => ({ label, icon, service, ...more });
+const TOGGLE = act("An / Aus", "mdi:power", "toggle", { rules: [{ state: "on", color: "#ffffff" }] });
+const ACTIONS = {
+  light: [
+    TOGGLE,
+    act("Heller", "mdi:brightness-7", "turn_on", { data: { brightness_step_pct: 20 } }),
+    act("Dunkler", "mdi:brightness-5", "turn_on", { data: { brightness_step_pct: -20 } }),
+  ],
+  switch: [TOGGLE],
+  input_boolean: [TOGGLE],
+  fan: [TOGGLE],
+  humidifier: [TOGGLE],
+  siren: [TOGGLE],
+  automation: [TOGGLE, act("Jetzt auslösen", "mdi:play", "trigger")],
+  cover: [
+    act("Öffnen", "mdi:arrow-up", "open_cover", { need: 1 }),
+    act("Anhalten", "mdi:stop", "stop_cover", { need: 8 }),
+    act("Schließen", "mdi:arrow-down", "close_cover", { need: 2 }),
+  ],
+  climate: [
+    act("Kälter", "mdi:minus", "step", { step: -0.5 }),
+    act("Wärmer", "mdi:plus", "step", { step: 0.5 }),
+    act("Heizen", "mdi:fire", "set_hvac_mode", { data: { hvac_mode: "heat" }, rules: [{ state: "heat", color: "#ffffff" }] }),
+    act("Ausschalten", "mdi:power", "set_hvac_mode", { data: { hvac_mode: "off" }, rules: [{ state: "off", color: "#ffffff" }] }),
+  ],
+  vacuum: [
+    act("Starten und Pause", "mdi:play", "start", {
+      need: 8192,
+      rules: [{ state: "cleaning", color: YELLOW, icon: "mdi:pause", service: "pause" }],
+    }),
+    act("Zur Station", "mdi:home", "return_to_base", { need: 16, rules: [{ state: "docked", color: YELLOW }] }),
+    act("Finden", "mdi:map-marker", "locate", { need: 512 }),
+    act("Stoppen", "mdi:stop", "stop", { need: 8 }),
+  ],
+  alarm_control_panel: [
+    act("Ausschalten", "mdi:shield-off", "alarm_disarm", { confirm: true, rules: [{ state: "disarmed", color: "#ffffff" }] }),
+    act("Scharf: abwesend", "mdi:lock", "alarm_arm_away", { need: 2, rules: [{ state: "armed_away", color: "#ffffff" }] }),
+    act("Scharf: zu Hause", "mdi:home-lock", "alarm_arm_home", { need: 1, rules: [{ state: "armed_home", color: "#ffffff" }] }),
+    act("Scharf: Nacht", "mdi:weather-night", "alarm_arm_night", { need: 4, rules: [{ state: "armed_night", color: "#ffffff" }] }),
+  ],
+  lock: [
+    act("Abschließen", "mdi:lock", "lock", { rules: [{ state: "locked", color: "#ffffff" }] }),
+    act("Aufschließen", "mdi:lock-open-variant", "unlock", { confirm: true, rules: [{ state: "unlocked", color: "#ffffff" }] }),
+  ],
+  media_player: [
+    act("Wiedergabe und Pause", "mdi:play", "media_play_pause", { need: 1, rules: [{ state: "playing", color: YELLOW, icon: "mdi:pause" }] }),
+    act("Leiser", "mdi:volume-minus", "volume_down", { need: 1024 | 4 }),
+    act("Lauter", "mdi:volume-plus", "volume_up", { need: 1024 | 4 }),
+    act("Zurück", "mdi:skip-previous", "media_previous_track", { need: 16 }),
+    act("Weiter", "mdi:skip-next", "media_next_track", { need: 32 }),
+    act("An / Aus", "mdi:power", "toggle", { need: 128 }),
+  ],
+  button: [act("Drücken", "mdi:gesture-tap", "press")],
+  input_button: [act("Drücken", "mdi:gesture-tap", "press")],
+  script: [act("Starten", "mdi:play", "turn_on")],
+  scene: [act("Aktivieren", "mdi:palette", "turn_on")],
+};
+
+/** Grundfarbe, Farbregeln und wie viele Sub-Buttons vorgeschlagen werden. */
+const ON_YELLOW = { color: "#455a64", rules: [{ state: "on", color: YELLOW }], subs: 1 };
+const PRESETS = {
+  light: ON_YELLOW,
+  switch: ON_YELLOW,
+  input_boolean: ON_YELLOW,
+  fan: ON_YELLOW,
+  humidifier: ON_YELLOW,
+  siren: ON_YELLOW,
+  automation: ON_YELLOW,
+  cover: { color: "#455a64", rules: [{ state: "open, opening", color: BLUE }], subs: 3 },
+  climate: {
+    color: "#455a64",
+    rules: [{ attribute: "hvac_action", state: "heating", color: "#e65100" }],
+    subs: 2,
+    badge: { attribute: "current_temperature" },
+  },
+  vacuum: { color: BLUE, rules: [{ state: "cleaning", color: "#2e7d32" }, { state: "error", color: RED, blink: true }], subs: 2 },
+  alarm_control_panel: {
+    color: "#455a64",
+    rules: [
+      { state: "triggered", color: RED, blink: true },
+      { state: "armed_away, armed_home, armed_night", color: "#e65100" },
+    ],
+    subs: 2,
+  },
+  lock: { color: BLUE, rules: [{ state: "unlocked, open", color: "#e65100" }, { state: "jammed", color: RED, blink: true }], subs: 2 },
+  media_player: { color: "#455a64", rules: [{ state: "playing", color: "#2e7d32" }], subs: 3 },
+  binary_sensor: { color: "#ffffff", rules: [{ state: "on", color: "#e65100" }], subs: 0 },
+  sensor: { color: "#ffffff", rules: [], subs: 0 },
+};
+
+function actionsFor(hass, entity) {
+  const st = hass.states[entity];
+  const domain = domainOf(entity);
+  if ((domain === "select" || domain === "input_select") && st)
+    return list(st.attributes.options).map((option) =>
+      act(option, "mdi:check", "select_option", { data: { option }, rules: [{ state: option, color: YELLOW }], showName: true })
+    );
+  const features = st && st.attributes.supported_features;
+  return (ACTIONS[domain] || []).filter((a) => !a.need || typeof features !== "number" || (features & a.need) !== 0);
+}
+
+function subFor(entity, a) {
+  const tap = a.step ? { action: "step", entity, step: a.step } : callFor(entity, a.service, a.data);
+  const rules = list(a.rules).map(({ service, ...r }) => (service ? { ...r, tap_action: callFor(entity, service) } : { ...r }));
+  return {
+    ...(a.showName ? { name: a.label } : {}),
+    icon: a.icon,
+    tap_action: tap,
+    ...(a.confirm ? { confirmation: true } : {}),
+    ...(rules.length ? { color_rules: rules } : {}),
+  };
+}
+
+/** Fertige Karte zu einem Gerät. simple = ohne Sub-Buttons, Antippen schaltet direkt. */
+function suggestCard(hass, entity, simple = false) {
+  const st = hass.states[entity];
+  const domain = domainOf(entity);
+  const p = PRESETS[domain] || { color: BLUE, rules: [], subs: 0 };
+  const subs = simple ? [] : actionsFor(hass, entity).filter((a) => !a.showName).slice(0, p.subs).map((a) => subFor(entity, a));
+  const direct = defaultAction(entity);
+  const tap = direct.action !== "none" && !subs.length;
+  return {
+    type: "custom:tafel-card",
+    entity,
+    name: (st && st.attributes.friendly_name) || entity,
+    color: p.color,
+    ...(p.rules.length ? { color_rules: p.rules.map((r) => ({ ...r })) } : {}),
+    ...(p.badge && !simple ? { badge: { ...p.badge } } : {}),
+    ...(tap ? { tap_action: direct } : {}),
+    ...(subs.length ? { sub_buttons: subs } : {}),
+  };
+}
+
+const withWidth = (card, columns) => ({ ...card, grid_options: { ...(card.grid_options || {}), columns } });
+
+/** Startvorschlag für ein Raum-Pop-up, danach frei änderbar. */
+const suggestPopupCards = (hass, area) =>
+  areaCards(hass, area)
+    .slice(0, 12)
+    .map(({ entity }) => {
+      const big = ["cover", "climate", "media_player", "vacuum", "lock"].includes(domainOf(entity));
+      return withWidth(suggestCard(hass, entity, !big), big ? 12 : 6);
+    });
+
+const ROOM_ICONS = [
+  [/küche|kitchen/i, "mdi:fridge"], [/wohn|living/i, "mdi:sofa"], [/schlaf|bed/i, "mdi:bed"], [/kind/i, "mdi:teddy-bear"],
+  [/\bwc\b|toilet/i, "mdi:toilet"], [/bad|bath/i, "mdi:bathtub"], [/flur|diele|hall/i, "mdi:floor-plan"],
+  [/keller|garage/i, "mdi:garage"], [/arbeit|büro|office/i, "mdi:briefcase"], [/garten|terrasse|balkon/i, "mdi:tree"],
+];
+const roomIcon = (area) => area.icon || (ROOM_ICONS.find(([re]) => re.test(area.name)) || [])[1] || "mdi:door";
+
+const DOMAIN_STATES = {
+  cover: ["open", "opening", "closing", "closed"],
+  climate: ["heat", "cool", "heat_cool", "auto", "off"],
+  vacuum: ["docked", "cleaning", "paused", "returning", "idle", "error"],
+  alarm_control_panel: ["disarmed", "arming", "pending", "armed_home", "armed_away", "armed_night", "triggered"],
+  lock: ["locked", "unlocked", "jammed"],
+  media_player: ["playing", "paused", "idle", "on", "off"],
+  person: ["home", "not_home"],
+  device_tracker: ["home", "not_home"],
+  sun: ["above_horizon", "below_horizon"],
+};
+
+function statesOf(hass, entity) {
+  const st = hass.states[entity];
+  if (!st) return [];
+  const domain = domainOf(entity);
+  const known = list(st.attributes.options).length
+    ? st.attributes.options
+    : DOMAIN_STATES[domain] || ([...TOGGLE_DOMAINS, "binary_sensor"].includes(domain) ? ["on", "off"] : []);
+  return [...new Set([...known, ...(OFFLINE.includes(st.state) ? [] : [st.state]), "unavailable"])];
+}
+const stateText = (hass, entity, state) => {
+  const st = hass.states[entity];
+  return (st && hass.formatEntityState && hass.formatEntityState(st, state)) || state;
+};
+const isNumeric = (st) =>
+  !!st && ["sensor", "number", "input_number", "counter"].includes(domainOf(st.entity_id)) &&
+  (!!st.attributes.unit_of_measurement || (st.state !== "" && !isNaN(st.state)));
+
+const entityName = (hass, entity) => (hass.states[entity] && hass.states[entity].attributes.friendly_name) || entity;
+
+/** Eine Farbregel in normalen Worten. */
+function describeRule(hass, rule, fallback) {
+  const has = (v) => v !== undefined && v !== null && v !== "";
+  const entity = rule.entity || fallback;
+  const text = (v) =>
+    list(v)
+      .flatMap((x) => String(x).split(","))
+      .map((x) => (rule.attribute || rule.area ? x.trim() : stateText(hass, entity, x.trim())))
+      .join(" oder ");
+  const parts = [];
+  if (rule.area) {
+    const area = hass.areas && hass.areas[rule.area];
+    return `Wenn Licht an ist (${(area && area.name) || rule.area})`;
+  }
+  if (has(rule.state)) parts.push(rule.attribute === "hvac_action" && rule.state === "heating" ? "gerade heizt" : `„${text(rule.state)}“`);
+  if (has(rule.state_not)) parts.push(`nicht „${text(rule.state_not)}“`);
+  if (has(rule.above)) parts.push(`über ${rule.above}`);
+  if (has(rule.below)) parts.push(`unter ${rule.below}`);
+  const who = rule.entity && rule.entity !== fallback ? `${entityName(hass, rule.entity)}: ` : "";
+  return `Wenn ${who}${parts.join(" und ") || "…"}`;
+}
+
+/* ---------- Visueller Editor: Formulare für „Mehr Optionen“ ---------- */
 
 const LABELS = {
-  entity: "Entität", name: "Name", icon: "Icon", color: "Farbe", text_color: "Schriftfarbe",
-  color_rules: "Farbregeln (die erste passende gilt)", secondary: "Statuszeile (leer = Zustand)", badge: "Badge", value: "Großer Wert rechts",
+  entity: "Gerät (Entität)", name: "Name", icon: "Symbol", color: "Farbe", text_color: "Schriftfarbe",
+  color_rules: "Farbregeln (die erste passende gilt)", secondary: "Statuszeile (leer = Zustand)", badge: "Kleines Feld rechts", value: "Großer Wert rechts",
   sub_buttons: "Sub-Buttons", expand_buttons: "Buttons zum Aufklappen", sub_button_layout: "Platz der Sub-Buttons",
   tap_action: "Antippen", hold_action: "Lange drücken", rooms: "Räume", active_color: "Farbe bei Licht an",
   opacity: "Deckkraft", blur: "Unschärfe dahinter", fixed: "Fest am unteren Rand",
+  confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
 };
 const field = (label, selector) => ({ label, selector });
 const RULE_FIELDS = {
@@ -1009,237 +1312,1228 @@ const SOURCE_FIELDS = {
   suffix: field("Text dahinter", { text: {} }),
 };
 const single = (fields) => ({ object: { fields } });
+const NAME_SCHEMA = [{ name: "name", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }];
 
 const CARD_SCHEMA = [
-  { name: "entity", selector: { entity: {} } },
-  { type: "grid", name: "", schema: [{ name: "name", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }] },
-  { name: "color", selector: { color_rgb: {} } },
-  { name: "color_rules", selector: objects("state", "text", RULE_FIELDS) },
-  { name: "sub_buttons", selector: objects("name", "icon", BUTTON_FIELDS) },
   {
     name: "sub_button_layout",
     selector: {
       select: { mode: "dropdown", options: [{ value: "inline", label: "Rechts in der Karte" }, { value: "row", label: "Eigene Reihe darunter" }] },
     },
   },
-  { name: "expand_buttons", selector: objects("name", "icon", BUTTON_FIELDS) },
   { name: "badge", selector: single({ ...SOURCE_FIELDS, color: field("Farbe", { color_rgb: {} }) }) },
   { name: "value", selector: single(SOURCE_FIELDS) },
   { name: "secondary", selector: single(SOURCE_FIELDS) },
   { name: "tap_action", selector: { ui_action: {} } },
   { name: "hold_action", selector: { ui_action: {} } },
+  { name: "expand_buttons", selector: objects("name", "icon", BUTTON_FIELDS) },
+  { name: "color_rules", selector: objects("state", "text", RULE_FIELDS) },
+];
+const BUTTON_SCHEMA = [
+  { name: "entity", selector: { entity: {} } },
+  { name: "tap_action", selector: { ui_action: {} } },
+  { name: "hold_action", selector: { ui_action: {} } },
+  { name: "show_state", selector: { boolean: {} } },
+  { name: "color_rules", selector: objects("state", "name", BUTTON_RULE_FIELDS) },
 ];
 const BAR_SCHEMA = [
-  { name: "rooms", selector: objects("name", "icon", BUTTON_FIELDS) },
-  { type: "grid", name: "", schema: [{ name: "color", selector: { color_rgb: {} } }, { name: "active_color", selector: { color_rgb: {} } }] },
-  { name: "opacity", selector: { number: { min: 10, max: 100, step: 1, mode: "slider", unit_of_measurement: "%" } } },
   { name: "blur", selector: { number: { min: 0, max: 20, step: 1, mode: "slider", unit_of_measurement: "px" } } },
+  { name: "opacity", selector: { number: { min: 10, max: 100, step: 1, mode: "slider", unit_of_measurement: "%" } } },
   { name: "fixed", selector: { boolean: {} } },
 ];
 
-const POPUP_SCHEMA = [
-  { name: "area", selector: { area: {} } },
-  { type: "grid", name: "", schema: [{ name: "title", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }] },
-  {
-    name: "position",
-    selector: {
-      select: { mode: "dropdown", options: [{ value: "button", label: "Direkt am Button (Handy: Mitte)" }, { value: "center", label: "In der Mitte" }] },
-    },
-  },
-  { name: "width", selector: { number: { min: 280, max: 1600, step: 10, mode: "box", unit_of_measurement: "px" } } },
-  { name: "own_color", selector: { boolean: {} } },
-];
-const POPUP_LABELS = {
-  area: "Bereich (zeigt automatisch alle Geräte darin)", position: "Position", title: "Titel (leer = Name)", own_color: "Eigene Farbe für die Kopfzeile",
-  icon: "Icon", color: "Farbe der Kopfzeile", width: "Breite (leer = automatisch)",
+/* ---------- Visueller Editor: geführte Oberfläche ---------- */
+
+const PALETTE = [BLUE, "#2e7d32", YELLOW, "#e65100", RED, "#455a64", "#00796b", "#6a1b9a", "#ffffff"];
+const COLOR_NAMES = {
+  [BLUE]: "Blau", "#2e7d32": "Grün", [YELLOW]: "Gelb", "#e65100": "Orange", [RED]: "Rot",
+  "#455a64": "Grau", "#00796b": "Türkis", "#6a1b9a": "Lila", "#ffffff": "Weiß",
 };
+const colorName = (c) => COLOR_NAMES[String(cssColor(c)).toLowerCase()] || "eigene Farbe";
+
 const EDITOR_STYLE = `
-  .tafel-popups { margin-top: 24px; }
-  .tafel-popups h3 { margin: 0 0 4px; font-size: 16px; font-weight: 500; }
-  .tafel-popups p { margin: 0 0 12px; color: var(--secondary-text-color); }
-  .tafel-popups details { border: 1px solid var(--divider-color); border-radius: 12px; margin-bottom: 8px; }
-  .tafel-popups summary { padding: 14px 16px; cursor: pointer; font-weight: 500; }
-  .tafel-popups summary small { float: right; font-size: 13px; font-weight: 400; color: var(--secondary-text-color); }
-  .tafel-popups .inner { padding: 4px 16px 16px; }
-  .tafel-popups h4 { margin: 20px 0 8px; font-weight: 500; }
-  .tafel-popups button { font: inherit; font-weight: 500; border: 0; border-radius: 20px; padding: 10px 18px; cursor: pointer;
+  :host { display: block; font-family: var(--ha-font-family-body, Roboto, sans-serif); color: var(--primary-text-color); }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; text-align: left; }
+  button:focus-visible, input:focus-visible, .cell:focus-visible { outline: 3px solid var(--primary-color); outline-offset: 2px; }
+  .head { display: flex; align-items: center; gap: 6px; min-height: 48px; margin-bottom: 8px; }
+  .head h2 { margin: 0; font-size: 20px; font-weight: 700; flex: 1; min-width: 0; }
+  .icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; padding: 0; flex: none; }
+  .hint { margin: 10px 2px; font-size: 14px; color: var(--secondary-text-color); }
+  .note { margin: 10px 0; padding: 12px 14px; border-radius: 12px; font-size: 14px; background: var(--secondary-background-color); }
+  h3 { margin: 20px 2px 8px; font-size: 15px; font-weight: 500; }
+  .row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 10px; border-radius: 14px; margin-bottom: 2px; }
+  .row:hover { background: var(--secondary-background-color); }
+  .row .sym { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; flex: none; background: var(--secondary-background-color); }
+  .row .txt { flex: 1; min-width: 0; }
+  .row b, .row span { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .row b { font-weight: 500; } .row .txt span { font-size: 14px; color: var(--secondary-text-color); }
+  .row.on { background: color-mix(in srgb, var(--primary-color) 14%, transparent); }
+  .row.on .end { color: var(--primary-color); }
+  .row.del, .row.del .sym { color: var(--error-color); }
+  .search { width: 100%; font: inherit; color: inherit; padding: 13px 14px; border-radius: 12px; margin-bottom: 8px;
+    border: 1px solid var(--divider-color); background: var(--secondary-background-color); }
+  .dots { display: flex; flex-wrap: wrap; gap: 8px; }
+  .dot { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; padding: 0; position: relative; cursor: pointer;
+    box-shadow: inset 0 0 0 1px rgba(127, 127, 127, .5); }
+  .dot.on { box-shadow: 0 0 0 2px var(--card-background-color, #fff), 0 0 0 5px var(--primary-text-color); }
+  .dot.wide { width: auto; padding: 0 12px; font-size: 14px; }
+  .dot input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+  .rule { margin-top: 18px; } .rule > header { display: flex; align-items: center; min-height: 40px; font-weight: 500; }
+  .rule > header span { flex: 1; } .rule label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; }
+  .rule label input, .check input { width: 20px; height: 20px; accent-color: var(--primary-color); }
+  .check { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 10px; cursor: pointer; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { padding: 0 14px; min-height: 42px; border-radius: 21px; border: 1px solid var(--divider-color); }
+  .num { display: flex; gap: 8px; flex-wrap: wrap; } .num input { width: 110px; margin: 0; }
+  .seg { display: flex; gap: 4px; padding: 4px; border-radius: 13px; background: var(--secondary-background-color); }
+  .seg button { flex: 1; min-height: 42px; border-radius: 10px; text-align: center; padding: 0 6px; }
+  .seg .on { background: var(--primary-color); color: var(--text-primary-color, #fff); font-weight: 500; }
+  .main { width: 100%; min-height: 48px; border-radius: 14px; text-align: center; font-weight: 500; margin-top: 16px;
     background: var(--primary-color); color: var(--text-primary-color, #fff); }
-  .tafel-popups button.del { margin-top: 16px; background: none; color: var(--error-color); border: 1px solid currentColor; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pair button { min-height: 46px; border-radius: 12px; text-align: center; background: var(--secondary-background-color); }
+  button:disabled { opacity: .4; cursor: default; }
+  details { margin-top: 12px; } summary { padding: 14px 10px; cursor: pointer; font-weight: 500; color: var(--secondary-text-color); }
+  .design { border-radius: 18px; overflow: hidden; border: 1px solid var(--divider-color); background: var(--primary-background-color); }
+  .design > button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; font-size: 18px; font-weight: 700; }
+  .design > button span { flex: 1; }
+  .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px; padding: 12px; }
+  .cell { min-width: 0; border-radius: 16px; cursor: pointer; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  .cell > * { pointer-events: none; }
+  .cell.sel { box-shadow: 0 0 0 3px var(--primary-color); }
+  .plus { grid-column: 1 / -1; min-height: 56px; border-radius: 14px; border: 2px dashed var(--primary-color); color: var(--primary-color);
+    display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 500; }
+  .drag { opacity: .5; }
 `;
 
-/** Der Stapel-Editor von Home Assistant bringt Kartenauswahl, Bearbeiten, Sortieren und Löschen mit. */
-async function createCardsEditor() {
+/** Der Stapel-Editor lädt Kartenauswahl und Karten-Editor von Home Assistant nach. */
+async function loadCardEditors() {
   const helpers = await window.loadCardHelpers();
   helpers.createCardElement({ type: "vertical-stack", cards: [] });
   await customElements.whenDefined("hui-vertical-stack-card");
-  return customElements.get("hui-vertical-stack-card").getConfigElement();
+  await customElements.get("hui-vertical-stack-card").getConfigElement();
+  return helpers;
+}
+
+/** Wert an einem Pfad lesen oder (als Kopie) setzen. undefined löscht. */
+const getAt = (obj, path) => path.reduce((o, k) => (o === undefined || o === null ? undefined : o[k]), obj);
+function setAt(obj, path, value) {
+  if (!path.length) return value;
+  const [key, ...rest] = path;
+  const copy = Array.isArray(obj) ? [...obj] : typeof key === "number" ? [] : { ...(obj || {}) };
+  const next = rest.length ? setAt(copy[key], rest, value) : value;
+  if (next !== undefined) copy[key] = next;
+  else if (Array.isArray(copy)) copy.splice(key, 1);
+  else delete copy[key];
+  return copy;
+}
+
+const ico = (icon) => {
+  const el = document.createElement("ha-icon");
+  el.icon = icon;
+  return el;
+};
+const txt = (tag, cls, text) => {
+  const el = h(tag, cls);
+  el.textContent = text;
+  return el;
+};
+
+/** Gedrückt halten und schieben. done bekommt die neue Reihenfolge als Indizes. */
+function sortable(items, done) {
+  items.forEach((item, index) => {
+    item._index = index;
+    let timer;
+    let active = false;
+    let start;
+    const end = () => {
+      clearTimeout(timer);
+      if (!active) return;
+      active = false;
+      item.classList.remove("drag");
+      const order = [...item.parentNode.children].filter((x) => items.includes(x)).map((x) => x._index);
+      // Der Klick nach dem Loslassen soll nichts öffnen.
+      const stop = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      };
+      window.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => {
+        window.removeEventListener("click", stop, { capture: true });
+        if (order.some((x, i) => x !== i)) done(order);
+      }, 50);
+    };
+    item.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      start = [e.clientX, e.clientY];
+      timer = setTimeout(() => {
+        active = true;
+        item.classList.add("drag");
+        item.setPointerCapture(e.pointerId);
+      }, 300);
+    });
+    item.addEventListener("pointermove", (e) => {
+      if (!active) {
+        if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 10) clearTimeout(timer);
+        return;
+      }
+      const over = items.find((x) => {
+        const r = x.getBoundingClientRect();
+        return x !== item && e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom;
+      });
+      if (!over) return;
+      // Die anderen rücken um das gezogene Teil herum. Würde es selbst umgehängt, verlöre es den Finger.
+      const all = [...item.parentNode.children];
+      const from = all.indexOf(item);
+      const to = all.indexOf(over);
+      if (to > from) item.before(...all.slice(from + 1, to + 1));
+      else item.after(...all.slice(to, from));
+    });
+    item.addEventListener("touchmove", (e) => active && e.preventDefault(), { passive: false });
+    item.addEventListener("pointerup", end);
+    item.addEventListener("pointercancel", end);
+    item.addEventListener("contextmenu", (e) => e.preventDefault());
+  });
 }
 
 class TafelEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._stack = [];
+    this._live = [];
+    this._refresh = [];
+    this._colors = new Map();
+    this._root = h("div");
+    // Ereignisse der eingebetteten Editoren dürfen den Kartendialog nicht erreichen.
+    ["config-changed", "GUImode-changed", "value-changed"].forEach((t) =>
+      this._root.addEventListener(t, (e) => e.stopPropagation())
+    );
+    const style = document.createElement("style");
+    style.textContent = EDITOR_STYLE;
+    this.shadowRoot.append(style, this._root);
+  }
+
+  setConfig(config) {
+    // Home Assistant schickt jede eigene Änderung zurück, dann bleibt die Seite stehen.
+    const same = this._config && JSON.stringify(config) === JSON.stringify(this._config);
+    this._config = config;
+    if (same) return;
+    this._stack = [];
+    this._render();
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) this._render();
+    else this._live.forEach((fn) => fn(hass));
+  }
+
   set lovelace(lovelace) {
     this._lovelace = lovelace;
-    (this._panels || []).forEach((p) => p.push());
   }
 
   get lovelace() {
     return this._lovelace;
   }
 
-  _commit(config) {
-    this._config = config;
-    fire(this, "config-changed", { config });
+  /* --- Daten und Seitenwechsel --- */
+
+  _get(path) {
+    return getAt(this._config, path);
   }
 
-  _targetAt(path) {
-    return path.length ? this._config[path[0]][path[1]] : this._config;
+  /** draw = false, wenn die Eingabe selbst auf der Seite steht und nicht neu aufgebaut werden darf. */
+  _set(path, value, draw = true) {
+    this._config = setAt(this._config, path, value);
+    fire(this, "config-changed", { config: this._config });
+    if (draw) this._render();
+    else this._refresh.forEach((fn) => fn());
   }
 
-  _setPopup(path, popup) {
-    const next = { ...this._targetAt(path) };
-    if (popup) {
-      // Ein bisheriger Sprung zu einem #Pop-up würde das neue Fenster sonst verdecken.
-      const tap = next.tap_action;
-      if (!next.popup && tap && tap.action === "navigate" && String(tap.navigation_path).startsWith("#")) delete next.tap_action;
-      next.popup = popup;
-    } else {
-      delete next.popup;
+  _go(name, params = {}) {
+    this._stack.push({ name, ...params });
+    this._render(true);
+  }
+
+  _replace(name, params = {}) {
+    this._stack.pop();
+    this._go(name, params);
+  }
+
+  _back(steps = 1) {
+    this._stack.splice(-steps, steps);
+    this._render(true);
+  }
+
+  _render(top) {
+    if (!this._config || !this._hass) return;
+    this._live = [];
+    this._refresh = [];
+    const page = this._stack[this._stack.length - 1] || this._home();
+    const { title, content } = this[`_page_${page.name}`](page);
+    const head = h("div", "head");
+    if (this._stack.length) {
+      const back = h("button", "icon", ico("mdi:arrow-left"));
+      back.setAttribute("aria-label", "Zurück");
+      back.addEventListener("click", () => this._back());
+      head.append(back);
     }
-    if (!path.length) return this._commit(next);
-    const items = [...this._config[path[0]]];
-    items[path[1]] = next;
-    this._commit({ ...this._config, [path[0]]: items });
+    head.append(txt("h2", "", title));
+    this._root.replaceChildren(head, ...content.flat().filter(Boolean));
+    if (top) this.scrollIntoView({ block: "start" });
   }
 
-  _targets() {
-    return this.constructor.popupKeys.flatMap(([key, prefix]) => {
-      if (!key) return [{ path: [], label: prefix }];
-      return list(this._config[key]).map((b, i) => ({
-        path: [key, i],
-        label: `${prefix}: ${(b && (b.name || b.entity || b.icon)) || i + 1}`,
-      }));
+  /* --- Bausteine --- */
+
+  _row(icon, title, sub, onClick, opts = {}) {
+    const sym = h("span", "sym", ico(icon));
+    const text = h("span", "txt", txt("b", "", title), sub ? txt("span", "", sub) : null);
+    const end = opts.end === "" ? null : h("span", "end", ico(opts.end || "mdi:chevron-right"));
+    const el = h("button", `row ${opts.cls || ""}`, sym, text, end);
+    el.addEventListener("click", onClick);
+    return el;
+  }
+
+  _form(schema, data, onChange) {
+    const el = document.createElement("ha-form");
+    el.hass = this._hass;
+    this._live.push((hass) => (el.hass = hass));
+    el.schema = schema;
+    el.computeLabel = (s) => LABELS[s.name] || s.name;
+    el.data = this._toForm(data);
+    el.addEventListener("value-changed", (ev) => {
+      el.data = ev.detail.value;
+      onChange(this._fromForm(ev.detail.value));
     });
+    return el;
   }
 
-  _renderPopups() {
-    if (!this._popupBox) {
-      const style = document.createElement("style");
-      style.textContent = EDITOR_STYLE;
-      this._popupBox = h("div", "tafel-popups");
-      // Ereignisse der inneren Editoren dürfen den Kartendialog nicht erreichen.
-      ["config-changed", "GUImode-changed", "value-changed"].forEach((t) =>
-        this._popupBox.addEventListener(t, (e) => e.stopPropagation())
-      );
-      this.append(style, this._popupBox);
-      this._openPanels = new Set();
-    }
-    const targets = this._targets();
-    const sig = JSON.stringify(targets.map((t) => [t.path, t.label, !!(this._targetAt(t.path) || {}).popup]));
-    if (sig !== this._popupSig) {
-      this._popupSig = sig;
-      this._panels = targets.map((t) => this._panel(t));
-      const title = h("h3");
-      title.textContent = "Fenster";
-      const hint = h("p");
-      hint.textContent = "Öffnet sich beim Antippen. Ist dort schon eine Aktion eingestellt, öffnet langes Drücken das Fenster.";
-      this._popupBox.replaceChildren(title, hint, ...this._panels.map((p) => p.el));
-    }
-    this._panels.forEach((p) => p.push());
-  }
-
-  _panel({ path, label }) {
-    const key = path.join();
-    const has = !!this._targetAt(path).popup;
-    const state = document.createElement("small");
-    state.textContent = has ? "Fenster vorhanden" : "";
-    const summary = h("summary", "", state);
-    summary.append(label);
-    const inner = h("div", "inner");
-    const el = h("details", "", summary, inner);
-    const change = (popup) => this._setPopup(path, popup);
-    const current = () => this._targetAt(path).popup || {};
-    let form;
-    let cards;
-    let shown;
-
-    const push = () => {
-      if (form) {
-        form.hass = this._hass;
-        if (shown !== current()) {
-          const { cards: _c, ...rest } = current();
-          form.schema = rest.color ? [...POPUP_SCHEMA, { name: "color", selector: { color_rgb: {} } }] : POPUP_SCHEMA;
-          form.data = { own_color: !!rest.color, position: path[0] === "rooms" ? "button" : "center", ...this._toForm(rest) };
-        }
-      }
-      if (cards) {
-        cards.hass = this._hass;
-        cards.lovelace = this._lovelace;
-        if (shown !== current()) cards.setConfig({ type: "vertical-stack", cards: list(current().cards) });
-      }
-      if (form && cards) shown = current();
+  _more(schema, path, defaults = {}) {
+    const el = h("details", "", txt("summary", "", "Mehr Optionen"));
+    el.open = !!this._moreOpen;
+    const fill = () => {
+      if (el.childElementCount > 1) return;
+      el.append(this._form(schema, { ...defaults, ...this._get(path) }, (v) => this._set(path, v, false)));
     };
-
-    const fill = async () => {
-      if (inner.childElementCount) return;
-      if (!has) {
-        const add = h("button");
-        add.textContent = "Fenster anlegen";
-        add.addEventListener("click", () => change({ cards: [] }));
-        inner.append(add);
-        return;
-      }
-      form = document.createElement("ha-form");
-      form.computeLabel = (s) => POPUP_LABELS[s.name] || s.name;
-      form.addEventListener("value-changed", (ev) => {
-        const { own_color, ...next } = this._fromForm(ev.detail.value);
-        if (!own_color) delete next.color;
-        else if (!next.color) next.color = BLUE;
-        change({ ...next, cards: list(current().cards) });
-      });
-      const head = h("h4");
-      head.textContent = "Eigene Karten im Fenster";
-      const slot = h("div");
-      const del = h("button", "del");
-      del.textContent = "Fenster entfernen";
-      del.addEventListener("click", () => change(undefined));
-      inner.append(form, head, slot, del);
-      push();
-      const ed = await createCardsEditor();
-      ed.hass = this._hass;
-      ed.lovelace = this._lovelace;
-      ed.setConfig({ type: "vertical-stack", cards: list(current().cards) });
-      ed.addEventListener("config-changed", (ev) => {
-        ev.stopPropagation();
-        change({ ...current(), cards: ev.detail.config.cards });
-      });
-      slot.append(ed);
-      // Das Titelfeld des Stapels hat hier keine Wirkung, der Titel steht schon oben.
-      if (ed.updateComplete) await ed.updateComplete;
-      if (ed.shadowRoot) {
-        const hide = document.createElement("style");
-        hide.textContent = "ha-form { display: none; }";
-        ed.shadowRoot.append(hide);
-      }
-      cards = ed;
-      push();
-    };
-
+    if (el.open) fill();
     el.addEventListener("toggle", () => {
-      this._openPanels[el.open ? "add" : "delete"](key);
+      this._moreOpen = el.open;
       if (el.open) fill();
     });
-    if (this._openPanels.has(key)) el.open = true;
-    return { el, push };
+    return el;
   }
 
-  setConfig(config) {
-    this._config = config;
-    this._render();
+  _segment(options, current, onPick) {
+    return h(
+      "div",
+      "seg",
+      ...options.map(([value, label]) => {
+        const b = txt("button", value === current ? "on" : "", label);
+        b.setAttribute("aria-pressed", String(value === current));
+        b.addEventListener("click", () => onPick(value));
+        return b;
+      })
+    );
   }
 
-  set hass(hass) {
-    this._hass = hass;
-    this._render();
+  /** Farbfelder, dazu eine freie Farbe. none = Beschriftung für „keine eigene Farbe“. */
+  _dots(current, onPick, none) {
+    const now = current === undefined || current === "" ? undefined : String(cssColor(current)).toLowerCase();
+    const box = h("div", "dots");
+    if (none) {
+      const b = txt("button", `dot wide ${now ? "" : "on"}`, none);
+      b.addEventListener("click", () => onPick(undefined));
+      box.append(b);
+    }
+    PALETTE.forEach((c) => {
+      const b = h("button", `dot ${now === c ? "on" : ""}`, now === c ? ico("mdi:check") : null);
+      b.style.background = c;
+      b.style.color = textOn(c, this);
+      b.setAttribute("aria-label", COLOR_NAMES[c]);
+      b.setAttribute("aria-pressed", String(now === c));
+      b.addEventListener("click", () => onPick(c));
+      box.append(b);
+    });
+    const own = !!now && !PALETTE.includes(now);
+    const input = h("input");
+    input.type = "color";
+    input.setAttribute("aria-label", "Eigene Farbe");
+    const rgb = now && parseColor(current, this);
+    if (rgb) input.value = toHex(rgb);
+    input.addEventListener("change", () => onPick(input.value));
+    const free = h("label", `dot ${own ? "on" : ""}`, ico("mdi:eyedropper"), input);
+    if (own) {
+      free.style.background = cssColor(current);
+      free.style.color = textOn(current, this);
+    }
+    box.append(free);
+    return box;
   }
+
+  _delete(label, onClick) {
+    return this._row("mdi:delete-outline", label, "", onClick, { cls: "del", end: "" });
+  }
+
+  _move(path, index, count) {
+    const swap = (by) => {
+      const items = [...this._get(path)];
+      [items[index], items[index + by]] = [items[index + by], items[index]];
+      const page = this._stack[this._stack.length - 1];
+      page.path = [...path, index + by];
+      this._set(path, items);
+    };
+    const a = txt("button", "", "Weiter nach vorne");
+    const b = txt("button", "", "Weiter nach hinten");
+    a.disabled = index === 0;
+    b.disabled = index >= count - 1;
+    a.addEventListener("click", () => swap(-1));
+    b.addEventListener("click", () => swap(1));
+    return [txt("h3", "", "Platz"), h("div", "pair", a, b)];
+  }
+
+  _reorder(path) {
+    return (order) => {
+      const items = this._get(path);
+      this._set(path, order.map((i) => items[i]));
+    };
+  }
+
+  /** Echte Karte als Vorschau, deren Teile sich antippen lassen. */
+  _cardPreview(path, opts = {}) {
+    const el = document.createElement("tafel-card");
+    el.preview = true;
+    el.editing = {
+      selected: opts.selected,
+      onEdit: opts.onEdit || (() => {}),
+      onSort: opts.onEdit ? (key, order) => this._reorder([...path, key])(order) : undefined,
+      plus: !!opts.plus,
+    };
+    const apply = () => el.setConfig(this._get(path));
+    apply();
+    const push = (hass) => (el.hass = opts.state ? opts.state(hass) : hass);
+    push(this._hass);
+    this._live.push(push);
+    this._refresh.push(apply);
+    return el;
+  }
+
+  /* --- Seiten: Gerät wählen --- */
+
+  _page_device({ title, hint, filter, pick, none }) {
+    const hass = this._hass;
+    const order = [
+      "light", "switch", "cover", "climate", "vacuum", "alarm_control_panel", "lock", "media_player", "fan", "input_boolean",
+      "button", "input_button", "script", "scene", "select", "input_select", "sensor", "binary_sensor", "camera",
+    ];
+    const rank = (e) => (order.indexOf(domainOf(e)) + 100) % 100 || (domainOf(e) === "light" ? 0 : 99);
+    const items = Object.values(hass.states)
+      .filter((st) => !filter || filter(st.entity_id, st))
+      .map((st) => {
+        const reg = (hass.entities && hass.entities[st.entity_id]) || {};
+        const dev = (reg.device_id && hass.devices && hass.devices[reg.device_id]) || {};
+        const area = hass.areas && hass.areas[reg.area_id || dev.area_id];
+        const name = st.attributes.friendly_name || st.entity_id;
+        return {
+          id: st.entity_id,
+          name,
+          area: area ? area.name : "",
+          minor: !!(reg.hidden || reg.entity_category),
+          find: `${name} ${area ? area.name : ""} ${st.entity_id}`.toLowerCase(),
+        };
+      })
+      .sort((a, b) => a.minor - b.minor || rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
+    const box = h("div");
+    const search = h("input", "search");
+    search.type = "search";
+    search.placeholder = "Suchen, z. B. Küche Licht";
+    search.setAttribute("aria-label", "Gerät suchen");
+    const draw = () => {
+      const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const hits = items.filter((i) => (words.length ? words.every((w) => i.find.includes(w)) : !i.minor));
+      const rows = hits.slice(0, 40).map((i) => {
+        const icon = document.createElement("ha-state-icon");
+        const row = this._row("mdi:circle-outline", i.name, i.area || i.id, () => pick(i.id));
+        // Zeigt dasselbe Symbol wie Home Assistant, falls das Element geladen ist.
+        if (customElements.get("ha-state-icon")) {
+          icon.hass = hass;
+          icon.stateObj = hass.states[i.id];
+          row.querySelector(".sym").replaceChildren(icon);
+        }
+        return row;
+      });
+      if (!hits.length) rows.push(txt("p", "hint", "Nichts gefunden."));
+      if (hits.length > 40) rows.push(txt("p", "hint", `${hits.length - 40} weitere. Tippe oben einen Namen ein.`));
+      box.replaceChildren(...rows);
+    };
+    search.addEventListener("input", draw);
+    draw();
+    return {
+      title: title || "Was möchtest du steuern?",
+      content: [
+        hint && txt("p", "hint", hint),
+        search,
+        none && this._row("mdi:gesture-tap", "Ohne Gerät", "Leerer Button zum Selbstbauen", none),
+        box,
+      ],
+    };
+  }
+
+  /* --- Seiten: Button --- */
+
+  _pickDevice(path) {
+    const old = this._get(path) || {};
+    const keep = old.grid_options ? { grid_options: old.grid_options } : {};
+    return {
+      name: "device",
+      hint: "Der Button wird passend zum Gerät fertig eingerichtet.",
+      pick: (entity) => this._set(path, { ...suggestCard(this._hass, entity), ...keep }),
+      none: () => this._set(path, { type: "custom:tafel-card", name: "Mein Button", icon: "mdi:star", color: BLUE, ...keep }),
+    };
+  }
+
+  _page_card({ path }) {
+    const c = this._get(path);
+    if (isFreshCard(c)) return this._page_device(this._pickDevice(path));
+    const inPopup = path.length > 0;
+    const preview = this._cardPreview(path, {
+      plus: true,
+      onEdit: (key, index) => {
+        if (key === "main") this._go("name", { path });
+        else if (key === "plus") this._go("addsub", { path });
+        else this._go("sub", { path: [...path, key, index] });
+      },
+    });
+    const rules = list(c.color_rules).length;
+    return {
+      title: inPopup ? c.name || "Button" : "Dein Button",
+      content: [
+        preview,
+        txt("p", "hint", "Tippe auf den Button, einen Sub-Button oder das Plus. Gedrückt halten verschiebt Sub-Buttons."),
+        this._row("mdi:palette", "Farben", `${colorName(c.color || BLUE)}${rules ? `, ${rules} ${rules > 1 ? "Zustände" : "Zustand"}` : ""}`, () =>
+          this._go("colors", { path, kind: "card" })
+        ),
+        this._row("mdi:format-text", "Name und Symbol", c.name || "Name des Geräts", () => this._go("name", { path })),
+        this._row("mdi:window-maximize", "Pop-up", this._popupInfo(c.popup), () => this._go("popup", { path })),
+        this._row("mdi:devices", "Gerät", c.entity ? entityName(this._hass, c.entity) : "Keins", () => this._go("change", { path })),
+        inPopup && this._widthAndPlace(path),
+        this._more(CARD_SCHEMA, path, { sub_button_layout: "inline" }),
+      ],
+    };
+  }
+
+  _page_change({ path }) {
+    const apply = (entity, fresh) => {
+      const c = this._get(path);
+      const next = fresh ? { ...suggestCard(this._hass, entity), ...(c.grid_options ? { grid_options: c.grid_options } : {}), ...(c.popup ? { popup: c.popup } : {}) } : { ...c, entity };
+      this._stack.pop();
+      this._set(path, next);
+    };
+    return this._page_device({
+      title: "Anderes Gerät",
+      hint: "Farben und Sub-Buttons werden passend zum neuen Gerät neu eingerichtet. Ein Pop-up bleibt erhalten.",
+      pick: (entity) => apply(entity, true),
+      none: () => apply(undefined, false),
+    });
+  }
+
+  _page_name({ path }) {
+    const c = this._get(path);
+    const suggested = ["mdi:power", "mdi:lightbulb", "mdi:sofa", "mdi:fridge", "mdi:bed", "mdi:bathtub", "mdi:television", "mdi:coffee", "mdi:star"];
+    const chips = h(
+      "div",
+      "dots",
+      ...suggested.map((icon) => {
+        const b = h("button", `dot ${c.icon === icon ? "on" : ""}`, ico(icon));
+        b.setAttribute("aria-label", icon.slice(4));
+        b.addEventListener("click", () => this._set([...path, "icon"], icon));
+        return b;
+      })
+    );
+    const isCard = String(c.type || "").includes("tafel-card");
+    return {
+      title: "Name und Symbol",
+      content: [
+        isCard && this._cardPreview(path),
+        h("div", "", this._form(NAME_SCHEMA, c, (v) => this._set(path, v, false))),
+        txt("h3", "", "Schnellauswahl"),
+        chips,
+        !isCard && txt("p", "hint", "Ohne Namen wird nur das Symbol gezeigt."),
+      ],
+    };
+  }
+
+  /* --- Seite: Farben --- */
+
+  _page_colors({ path, kind }) {
+    const hass = this._hass;
+    const c = this._get(path);
+    const parent = kind === "sub" ? this._get(path.slice(0, -2)) : undefined;
+    const entity = c.entity || (parent && parent.entity);
+    // Räume mit Gerät färben sich auch ohne eigene Regel gelb, das wird hier sichtbar gemacht.
+    const active = this._config.active_color || YELLOW;
+    const rules = c.color_rules || (kind === "room" && c.entity ? [{ state: "on", color: active }] : []);
+    const save = (next) => this._set([...path, "color_rules"], next.length || kind === "room" ? next : undefined);
+    const edit = (i, patch) => {
+      this._shown = { path: path.join(), rule: rules[i] };
+      const rule = { ...rules[i], ...patch };
+      Object.keys(rule).forEach((k) => rule[k] === undefined && delete rule[k]);
+      this._shown.rule = rule;
+      save(rules.map((r, n) => (n === i ? rule : r)));
+    };
+
+    // Die Vorschau zeigt den Zustand, der gerade eingestellt wird.
+    const shown = this._shown && this._shown.path === path.join() && this._shown.rule;
+    const fake = (h2) => {
+      const id = shown && !shown.area && !shown.attribute && (shown.entity || entity);
+      const st = id && h2.states[id];
+      if (!st) return h2;
+      const above = Number(shown.above);
+      const below = Number(shown.below);
+      const state = shown.state
+        ? String(list(shown.state)[0]).split(",")[0].trim()
+        : !isNaN(above) ? String(above + 1) : !isNaN(below) ? String(below - 1) : st.state;
+      return { ...h2, states: { ...h2.states, [id]: { ...st, state } } };
+    };
+    const preview =
+      kind === "room"
+        ? this._barPreview({ selected: path[1], state: fake })
+        : this._cardPreview(kind === "sub" ? path.slice(0, -2) : path, {
+            state: fake,
+            selected: kind === "sub" ? path.slice(-2).join() : undefined,
+          });
+
+    const blocks = rules.map((rule, i) => {
+      const remove = h("button", "icon", ico("mdi:close"));
+      remove.setAttribute("aria-label", "Farbe entfernen");
+      const extra = rule.icon || rule.name || rule.text || rule.tap_action;
+      remove.addEventListener("click", () => {
+        this._shown = undefined;
+        // Wechselt die Regel auch Symbol oder Aktion, verschwindet nur die Farbe.
+        if (extra && rule.color) edit(i, { color: undefined, blink: undefined });
+        else save(rules.filter((_, n) => n !== i));
+      });
+      const blink = h("input");
+      blink.type = "checkbox";
+      blink.checked = !!rule.blink;
+      blink.addEventListener("change", () => edit(i, { blink: blink.checked || undefined }));
+      const label = h("label", "", blink);
+      label.append("Blinken");
+      return h(
+        "div",
+        "rule",
+        h("header", "", txt("span", "", describeRule(hass, rule, entity)), remove),
+        this._dots(rule.color, (color) => edit(i, { color })),
+        label
+      );
+    });
+
+    const add = (rule) => {
+      const next = { ...rule, color: rule.color || "#2e7d32" };
+      this._shown = { path: path.join(), rule: next };
+      save([...rules, next]);
+    };
+    const adder = [];
+    if (entity && isNumeric(hass.states[entity])) {
+      const input = h("input", "search");
+      input.type = "number";
+      input.step = "any";
+      input.placeholder = "Zahl";
+      input.setAttribute("aria-label", "Grenzwert");
+      const btn = (label, key) => {
+        const b = txt("button", "chip", label);
+        b.addEventListener("click", () => input.value !== "" && add({ [key]: Number(input.value) }));
+        return b;
+      };
+      adder.push(txt("h3", "", "Farbe ab einem Wert"), h("div", "num", input, btn("Wenn darüber", "above"), btn("Wenn darunter", "below")));
+    } else if (entity) {
+      const used = rules.filter((r) => !r.entity && !r.attribute).flatMap((r) => list(r.state).flatMap((s) => String(s).split(",").map((x) => x.trim())));
+      const free = statesOf(hass, entity).filter((s) => !used.includes(s));
+      if (free.length)
+        adder.push(
+          txt("h3", "", "Farbe für anderen Zustand"),
+          h(
+            "div",
+            "chips",
+            ...free.map((s) => {
+              const b = txt("button", "chip", `+ ${stateText(hass, entity, s)}`);
+              b.addEventListener("click", () => add({ state: s }));
+              return b;
+            })
+          )
+        );
+    } else {
+      adder.push(
+        this._row("mdi:devices", "Gerät verbinden", "Damit die Farbe zu einem Zustand wechseln kann", () =>
+          this._go("device", {
+            title: "Farbe richtet sich nach …",
+            pick: (id) => {
+              this._stack.pop();
+              this._set([...path, "entity"], id);
+            },
+          })
+        )
+      );
+      if (kind === "room")
+        adder.push(
+          this._row("mdi:lightbulb-group", "Wenn Licht im Raum an ist", "Bereich aus Home Assistant wählen", () =>
+            this._go("area", {
+              pick: (area) => {
+                this._stack.pop();
+                add({ area, state: "on", color: active });
+              },
+            })
+          )
+        );
+    }
+    return {
+      title: "Farben",
+      content: [
+        preview,
+        h("div", "rule", h("header", "", txt("span", "", "Normal")), this._dots(c.color, (color) => {
+          this._shown = undefined;
+          this._set([...path, "color"], color);
+        }, kind === "card" ? undefined : kind === "sub" ? "Wie die Karte" : "Wie die Leiste")),
+        ...blocks,
+        ...adder,
+      ],
+    };
+  }
+
+  /* --- Seiten: Sub-Button --- */
+
+  _page_addsub({ path }) {
+    const c = this._get(path);
+    const hass = this._hass;
+    const append = (sub, page = "sub", extra = {}) => {
+      const n = list(this._get(path).sub_buttons).length;
+      this._stack.pop();
+      this._stack.push({ name: "sub", path: [...path, "sub_buttons", n] });
+      if (page !== "sub") this._stack.push({ name: page, path: [...path, "sub_buttons", n], ...extra });
+      this._set([...path, "sub_buttons"], [...list(this._get(path).sub_buttons), sub]);
+    };
+    const existing = list(c.sub_buttons).map((s) => JSON.stringify(s.tap_action));
+    const rowsFor = (entity) =>
+      actionsFor(hass, entity).map((a) => {
+        const sub = subFor(entity, a);
+        return this._row(a.icon, a.label, existing.includes(JSON.stringify(sub.tap_action)) ? "schon vorhanden" : "", () => append(sub), { end: "mdi:plus" });
+      });
+    const own = c.entity ? rowsFor(c.entity) : [];
+    return {
+      title: "Was soll der Sub-Button tun?",
+      content: [
+        own.length && txt("h3", "", `Für ${c.name || entityName(hass, c.entity)}`),
+        ...own,
+        own.length && txt("h3", "", "Etwas anderes"),
+        this._row("mdi:power-plug-outline", "Anderes Gerät steuern", "Licht, Taster, Szene …", () =>
+          this._go("device", {
+            title: "Welches Gerät?",
+            filter: (id) => !!actionsFor(hass, id).length,
+            pick: (id) => {
+              const actions = actionsFor(hass, id);
+              this._stack.pop();
+              if (actions.length > 1) return this._go("pickaction", { entity: id, add: (sub) => (this._stack.pop(), append(sub)) });
+              return append({ ...subFor(id, actions[0]), entity: id });
+            },
+          })
+        ),
+        this._row("mdi:window-maximize", "Pop-up öffnen", "Eigenes Fenster gestalten", () =>
+          append({ icon: "mdi:dots-horizontal", popup: { cards: [] } }, "popup")
+        ),
+        this._row("mdi:file-document-outline", "Zu einer Seite springen", "Dashboard oder Ansicht", () =>
+          append({ icon: "mdi:arrow-right-bold", tap_action: { action: "navigate", navigation_path: "" } }, "navigate")
+        ),
+      ],
+    };
+  }
+
+  _page_pickaction({ entity, add }) {
+    return {
+      title: entityName(this._hass, entity),
+      content: actionsFor(this._hass, entity).map((a) =>
+        this._row(a.icon, a.label, "", () => add({ ...subFor(entity, a), entity }), { end: "mdi:plus" })
+      ),
+    };
+  }
+
+  _page_navigate({ path }) {
+    const tap = [...path, "tap_action"];
+    return {
+      title: "Wohin springen?",
+      content: [
+        this._form([{ name: "navigation_path", selector: { navigation: {} } }], this._get(tap) || {}, (v) =>
+          this._set(tap, { action: "navigate", navigation_path: v.navigation_path || "" }, false)
+        ),
+      ],
+    };
+  }
+
+  _page_sub({ path }) {
+    const s = this._get(path);
+    if (!s) return { title: "Sub-Button", content: [] };
+    const cardPath = path.slice(0, -2);
+    const [key, index] = path.slice(-2);
+    const listPath = path.slice(0, -1);
+    const confirm = h("input");
+    confirm.type = "checkbox";
+    confirm.checked = !!s.confirmation;
+    confirm.addEventListener("change", () => this._set([...path, "confirmation"], confirm.checked || undefined));
+    const check = h("label", "check", confirm);
+    check.append("Vorher nachfragen (zweimal tippen)");
+    const nav = s.tap_action && s.tap_action.action === "navigate";
+    return {
+      title: s.name || "Sub-Button",
+      content: [
+        this._cardPreview(cardPath, {
+          selected: `${key},${index}`,
+          onEdit: (k, i) => {
+            if (k !== "main" && k !== "plus") this._replace("sub", { path: [...cardPath, k, i] });
+          },
+        }),
+        this._row("mdi:format-text", "Symbol und Text", s.name || "Nur Symbol", () => this._go("name", { path })),
+        this._row("mdi:palette", "Farben", list(s.color_rules).length ? "Wechselt mit dem Zustand" : s.color ? colorName(s.color) : "Wie die Karte", () =>
+          this._go("colors", { path, kind: "sub" })
+        ),
+        nav && this._row("mdi:file-document-outline", "Ziel", s.tap_action.navigation_path || "Noch nicht gewählt", () => this._go("navigate", { path })),
+        this._row("mdi:window-maximize", "Pop-up", this._popupInfo(s.popup), () => this._go("popup", { path })),
+        check,
+        this._move(listPath, index, this._get(listPath).length),
+        this._more(BUTTON_SCHEMA, path),
+        this._delete("Sub-Button löschen", () => {
+          this._stack.pop();
+          const rest = this._get(listPath).filter((_, i) => i !== index);
+          this._set(listPath, rest.length ? rest : undefined);
+        }),
+      ],
+    };
+  }
+
+  /* --- Seiten: Pop-up gestalten --- */
+
+  _popupInfo(popup) {
+    if (!popup) return "Keins";
+    const n = list(popup.cards).length;
+    return popup.area ? "Zeigt alle Geräte eines Raums" : n ? `${n} ${n === 1 ? "Teil" : "Teile"}` : "Noch leer";
+  }
+
+  /** Alle anderen Pop-ups dieser Karte, zum Kopieren. */
+  _otherPopups(path) {
+    const found = [];
+    const walk = (node, at, label) => {
+      if (!node || typeof node !== "object") return;
+      if (node.popup && list(node.popup.cards).length && at.join() !== path.join()) found.push({ label: node.name || label, popup: node.popup });
+      ["rooms", "sub_buttons", "expand_buttons"].forEach((k) => list(node[k]).forEach((n, i) => walk(n, [...at, k, i], `Button ${i + 1}`)));
+    };
+    walk(this._config, [], "Karte");
+    return found;
+  }
+
+  _createPopup(path, popup) {
+    const next = { ...this._get(path) };
+    const tap = next.tap_action;
+    // Ein bisheriger Sprung zu einem #Pop-up würde das neue Fenster sonst verdecken.
+    if (!next.popup && tap && tap.action === "navigate" && String(tap.navigation_path).startsWith("#")) delete next.tap_action;
+    next.popup = popup;
+    this._set(path, next);
+  }
+
+  _popupStart(path) {
+    const others = this._otherPopups(path);
+    return [
+      txt("p", "hint", "Noch kein Pop-up. Womit möchtest du anfangen? Du kannst danach alles ändern."),
+      this._row("mdi:auto-fix", "Mit den Geräten eines Raums", "Vorschlag zum Umbauen", () =>
+        this._go("area", {
+          pick: (area) => {
+            this._stack.pop();
+            this._createPopup(path, { ...(this._get(path).popup || {}), cards: suggestPopupCards(this._hass, area) });
+          },
+        })
+      ),
+      this._row("mdi:plus-box-outline", "Leer", "Alles selbst zusammenstellen", () => this._createPopup(path, { cards: [] })),
+      others.length &&
+        this._row("mdi:content-copy", "Kopie eines anderen Pop-ups", others.map((o) => o.label).join(", "), () => this._go("copy", { path })),
+    ];
+  }
+
+  _page_copy({ path }) {
+    return {
+      title: "Welches Pop-up kopieren?",
+      content: [
+        list((this._get(path).popup || {}).cards).length && txt("p", "note", "Der bisherige Inhalt dieses Pop-ups wird ersetzt."),
+        ...this._otherPopups(path).map((o) =>
+          this._row("mdi:window-maximize", o.label, this._popupInfo(o.popup), () => {
+            const { title: _t, icon: _i, ...copy } = JSON.parse(JSON.stringify(o.popup));
+            this._stack.pop();
+            this._createPopup(path, copy);
+          })
+        ),
+      ],
+    };
+  }
+
+  _page_popup({ path }) {
+    const owner = this._get(path) || {};
+    return {
+      title: `Pop-up${owner.name ? `: ${owner.name}` : ""}`,
+      content: owner.popup ? [this._designer(path), ...this._popupRows(path)] : this._popupStart(path),
+    };
+  }
+
+  _popupRows(path) {
+    const owner = this._get(path);
+    const p = owner.popup;
+    const isRoom = path[path.length - 2] === "rooms";
+    const position = p.position || (isRoom ? "button" : "center");
+    const busy = owner.tap_action && !["popup", "none"].includes(owner.tap_action.action);
+    return [
+      busy &&
+        h("div", "note", txt("span", "", "Antippen hat hier schon eine Aufgabe, das Pop-up öffnet sich deshalb bei langem Drücken. "), (() => {
+          const b = txt("button", "chip", "Lieber beim Antippen öffnen");
+          b.addEventListener("click", () => this._set([...path, "tap_action"], undefined));
+          return b;
+        })()),
+      this._row("mdi:pencil", "Kopfzeile", "Titel, Symbol und Farbe", () => this._go("popuphead", { path })),
+      this._row("mdi:arrow-expand-all", "Größe und Position", position === "button" ? "Direkt am Button" : "In der Mitte", () => this._go("popupsize", { path })),
+      this._otherPopups(path).length > 0 && this._row("mdi:content-copy", "Aus anderem Pop-up kopieren", "", () => this._go("copy", { path })),
+      this._delete("Pop-up entfernen", () => this._set([...path, "popup"], undefined)),
+    ];
+  }
+
+  /** Das Pop-up so, wie es später aussieht. Jedes Teil lässt sich antippen und verschieben. */
+  _designer(path, selected) {
+    const owner = this._get(path);
+    const p = owner.popup;
+    const cardsPath = [...path, "popup", "cards"];
+    const st = owner.entity && this._hass.states[owner.entity];
+    const isRoom = path[path.length - 2] === "rooms";
+    const head = h("button", "", ico(p.icon || owner.icon || (st && st.attributes.icon) || "mdi:window-maximize"),
+      txt("span", "", p.title || owner.name || (st && st.attributes.friendly_name) || "Pop-up"), ico("mdi:pencil"));
+    const color = p.color || owner.color || (isRoom && this._config.color) || BLUE;
+    head.style.background = cssColor(color);
+    head.style.color = textOn(color, this);
+    head.addEventListener("click", () => this._go("popuphead", { path }));
+    const grid = h("div", "grid");
+    const box = h("div", "design", head, grid);
+    if (p.area) {
+      const area = this._hass.areas && this._hass.areas[p.area];
+      const b = txt("button", "chip", "Selbst gestalten");
+      b.addEventListener("click", () => {
+        const { area: id, ...rest } = this._get([...path, "popup"]);
+        this._set([...path, "popup"], { ...rest, cards: [...suggestPopupCards(this._hass, id), ...list(rest.cards)] });
+      });
+      const note = h("div", "note", txt("span", "", `Zeigt automatisch alle Geräte aus ${area ? area.name : p.area}. `), b);
+      note.style.gridColumn = "1 / -1";
+      grid.append(note);
+    }
+    const cells = list(p.cards).map((cfg, i) => {
+      const cell = h("div", `cell ${selected === i ? "sel" : ""}`);
+      cell.style.gridColumn = `span ${columnsOf(cfg)}`;
+      cell.tabIndex = 0;
+      cell.setAttribute("role", "button");
+      cell.setAttribute("aria-label", `${cfg.name || cfg.heading || cfg.type} bearbeiten`);
+      const open = () => (selected === undefined ? this._go("part", { path: [...cardsPath, i] }) : this._replace("part", { path: [...cardsPath, i] }));
+      cell.addEventListener("click", open);
+      cell.addEventListener("keydown", (e) => e.key === "Enter" && open());
+      return cell;
+    });
+    const plus = h("button", "plus", ico("mdi:plus"));
+    plus.append("Hinzufügen");
+    plus.addEventListener("click", () => this._go("addpart", { path: cardsPath }));
+    grid.append(...cells, ...(selected === undefined ? [plus] : []));
+    sortable(cells, this._reorder(cardsPath));
+
+    window.loadCardHelpers().then((helpers) => {
+      cells.forEach((cell, i) => {
+        const mount = () => {
+          const cfg = this._get([...cardsPath, i]);
+          if (!cfg) return;
+          const card = helpers.createCardElement(cfg);
+          card.toggleAttribute("compact", columnsOf(cfg) <= 3);
+          card.setAttribute("inert", "");
+          card.hass = this._hass;
+          card.addEventListener("ll-rebuild", (e) => (e.stopPropagation(), mount()), { once: true });
+          cell.style.gridColumn = `span ${columnsOf(cfg)}`;
+          cell.replaceChildren(card);
+        };
+        mount();
+        this._live.push((hass) => cell.firstChild && (cell.firstChild.hass = hass));
+        if (selected === i) this._refresh.push(mount);
+      });
+    });
+    return h("div", "", box, selected === undefined && cells.length ? txt("p", "hint", "Antippen zum Ändern, gedrückt halten zum Verschieben.") : null);
+  }
+
+  _page_popuphead({ path }) {
+    const at = [...path, "popup"];
+    const p = this._get(at);
+    return {
+      title: "Kopfzeile",
+      content: [
+        this._form([{ name: "title", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }], p, (v) => this._set(at, v, false)),
+        txt("h3", "", "Farbe"),
+        this._dots(p.color, (color) => this._set([...at, "color"], color), "Wie der Button"),
+      ],
+    };
+  }
+
+  _page_popupsize({ path }) {
+    const at = [...path, "popup"];
+    const p = this._get(at);
+    const isRoom = path[path.length - 2] === "rooms";
+    return {
+      title: "Größe und Position",
+      content: [
+        txt("h3", "", "Wo soll es aufgehen?"),
+        this._segment([["button", "Direkt am Button"], ["center", "In der Mitte"]], p.position || (isRoom ? "button" : "center"), (v) =>
+          this._set([...at, "position"], v)
+        ),
+        txt("p", "hint", "Auf dem Handy öffnet es sich immer in der Mitte."),
+        txt("h3", "", "Breite"),
+        this._segment([[360, "Klein"], [undefined, "Mittel"], [720, "Groß"], [1000, "Sehr groß"]], p.width, (v) => this._set([...at, "width"], v)),
+      ],
+    };
+  }
+
+  _page_addpart({ path }) {
+    const hass = this._hass;
+    const append = (card, page = "part") => {
+      const n = list(this._get(path)).length;
+      this._stack.pop();
+      this._stack.push({ name: page, path: [...path, n] });
+      this._set(path, [...list(this._get(path)), card]);
+    };
+    const device = (title, filter, make) => () =>
+      this._go("device", {
+        title,
+        filter,
+        pick: (id) => {
+          this._stack.pop();
+          append(make(id));
+        },
+      });
+    const switchable = (id) => defaultAction(id).action !== "none";
+    return {
+      title: "Was möchtest du hinzufügen?",
+      content: [
+        this._row("mdi:gesture-tap-button", "Button", "Mit Farben und Sub-Buttons", device("Button für welches Gerät?", undefined, (id) => withWidth(suggestCard(hass, id), 12))),
+        this._row("mdi:lightbulb", "Schalter", "Klein, Antippen schaltet direkt", device("Welches Gerät schalten?", switchable, (id) => withWidth(suggestCard(hass, id, true), 6))),
+        this._row("mdi:thermometer", "Messwert", "Temperatur, Fenster, Strom …", device("Welcher Messwert?", (id) => ["sensor", "binary_sensor"].includes(domainOf(id)), (id) => withWidth(suggestCard(hass, id, true), 6))),
+        this._row("mdi:cctv", "Kamera", "Livebild", device("Welche Kamera?", (id) => domainOf(id) === "camera", (id) => ({ type: "picture-entity", entity: id, camera_view: "live", show_name: false, show_state: false }))),
+        this._row("mdi:chart-line", "Verlauf", "Die letzten 24 Stunden als Diagramm", device("Verlauf von welchem Gerät?", undefined, (id) => ({ type: "history-graph", entities: [{ entity: id }], hours_to_show: 24 }))),
+        this._row("mdi:format-title", "Überschrift", "Zum Gliedern", () => append({ type: "heading", heading: "Überschrift" })),
+        this._row("mdi:gesture-tap", "Leerer Button", "Ohne Gerät, zum Selbstbauen", () => append({ type: "custom:tafel-card", name: "Mein Button", icon: "mdi:star", color: BLUE })),
+        this._row("mdi:view-dashboard-outline", "Andere Karte", "Alle Karten aus Home Assistant", () => this._go("picker", { add: (card) => (this._stack.pop(), append(card)) })),
+      ],
+    };
+  }
+
+  _page_picker({ add }) {
+    const slot = h("div");
+    loadCardEditors().then(() => {
+      const el = document.createElement("hui-card-picker");
+      el.hass = this._hass;
+      el.lovelace = this._lovelace;
+      el.addEventListener("config-changed", (ev) => {
+        ev.stopPropagation();
+        add(ev.detail.config);
+      });
+      slot.append(el);
+    });
+    return { title: "Andere Karte", content: [slot] };
+  }
+
+  _widthAndPlace(path) {
+    const index = path[path.length - 1];
+    const listPath = path.slice(0, -1);
+    const c = this._get(path);
+    return [
+      txt("h3", "", "Breite im Pop-up"),
+      this._segment([[3, "Viertel"], [6, "Halb"], [12, "Ganz"]], columnsOf(c), (v) => this._set(path, withWidth(c, v))),
+      ...this._move(listPath, index, this._get(listPath).length),
+      this._delete("Aus dem Pop-up entfernen", () => {
+        this._stack.pop();
+        this._set(path, undefined);
+      }),
+    ];
+  }
+
+  _page_part({ path }) {
+    const c = this._get(path);
+    if (!c) return { title: "", content: [] };
+    if (c.type === "custom:tafel-card") return this._page_card({ path });
+    const slot = h("div");
+    loadCardEditors().then(() => {
+      const el = document.createElement("hui-card-element-editor");
+      el.hass = this._hass;
+      el.lovelace = this._lovelace;
+      el.value = c;
+      this._live.push((hass) => (el.hass = hass));
+      el.addEventListener("config-changed", (ev) => {
+        ev.stopPropagation();
+        const next = ev.detail.config;
+        // Während des Tippens im Code-Editor kann der Inhalt kurz ungültig sein.
+        if (!next || ev.detail.error) return;
+        el.value = next;
+        this._set(path, next, false);
+      });
+      slot.append(el);
+    });
+    return {
+      title: "Karte anpassen",
+      content: [this._designer(path.slice(0, -3), path[path.length - 1]), ...this._widthAndPlace(path), txt("h3", "", "Inhalt"), slot],
+    };
+  }
+
+  /* --- Seiten: Räume --- */
+
+  _areas() {
+    return Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  _page_area({ pick }) {
+    const areas = this._areas();
+    return {
+      title: "Welcher Raum?",
+      content: areas.length
+        ? areas.map((a) => {
+            const n = areaCards(this._hass, a.area_id).length;
+            return this._row(roomIcon(a), a.name, `${n} ${n === 1 ? "Gerät" : "Geräte"}`, () => pick(a.area_id));
+          })
+        : [txt("p", "note", "In Home Assistant sind noch keine Bereiche angelegt. Das geht unter Einstellungen, Bereiche.")],
+    };
+  }
+
+  _page_areas({ first }) {
+    this._picked = this._picked || new Set();
+    const names = first ? [] : list(this._config.rooms).map((r) => r && r.name);
+    const areas = this._areas().filter((a) => !names.includes(a.name));
+    const fill = this._fill !== false;
+    const make = (a) => ({
+      name: a.name,
+      icon: roomIcon(a),
+      color_rules: [{ area: a.area_id, state: "on", color: this._config.active_color || YELLOW }],
+      popup: { cards: fill ? suggestPopupCards(this._hass, a.area_id) : [] },
+    });
+    const finish = (rooms) => {
+      this._picked = undefined;
+      this._stack = [];
+      this._set(["rooms"], [...(first ? [] : list(this._config.rooms)), ...rooms]);
+    };
+    const check = h("input");
+    check.type = "checkbox";
+    check.checked = fill;
+    check.addEventListener("change", () => (this._fill = check.checked));
+    const label = h("label", "check", check);
+    label.append("Pop-ups mit den Geräten des Raums vorfüllen");
+    const go = txt("button", "main", this._picked.size ? `${this._picked.size} ${this._picked.size === 1 ? "Raum" : "Räume"} hinzufügen` : "Räume auswählen");
+    go.disabled = !this._picked.size;
+    go.addEventListener("click", () => {
+      this._fill = check.checked;
+      finish(areas.filter((a) => this._picked.has(a.area_id)).map((a) => ({ ...make(a), popup: { cards: check.checked ? suggestPopupCards(this._hass, a.area_id) : [] } })));
+    });
+    return {
+      title: "Welche Räume?",
+      content: [
+        ...areas.map((a) => {
+          const on = this._picked.has(a.area_id);
+          const n = areaCards(this._hass, a.area_id).length;
+          const row = this._row(roomIcon(a), a.name, `${n} ${n === 1 ? "Gerät" : "Geräte"}`, () => {
+            this._picked[on ? "delete" : "add"](a.area_id);
+            this._render();
+          }, { cls: on ? "on" : "", end: on ? "mdi:check-circle" : "mdi:circle-outline" });
+          row.setAttribute("aria-pressed", String(on));
+          return row;
+        }),
+        areas.length ? label : txt("p", "note", "Keine weiteren Bereiche in Home Assistant gefunden."),
+        areas.length > 0 && go,
+        this._row("mdi:pencil-plus", "Raum von Hand anlegen", "Ohne Bereich aus Home Assistant", () => {
+          const n = first ? 0 : list(this._config.rooms).length;
+          finish([{ name: "Neuer Raum", icon: "mdi:door", popup: { cards: [] } }]);
+          this._go("room", { path: ["rooms", n] });
+        }),
+      ],
+    };
+  }
+
+  _barPreview(opts = {}) {
+    const el = document.createElement("tafel-raumleiste");
+    el.preview = true;
+    el.editing = { selected: opts.selected, onEdit: opts.onEdit || (() => {}), onSort: opts.onEdit && this._reorder(["rooms"]), plus: !!opts.plus };
+    const apply = () => el.setConfig(this._config);
+    apply();
+    const push = (hass) => (el.hass = opts.state ? opts.state(hass) : hass);
+    push(this._hass);
+    this._live.push(push);
+    this._refresh.push(apply);
+    return el;
+  }
+
+  _page_bar() {
+    const c = this._config;
+    if (isFreshBar(c)) return this._page_areas({ first: true });
+    const opacity = Number(c.opacity ?? 74);
+    return {
+      title: "Deine Raumleiste",
+      content: [
+        this._barPreview({
+          plus: true,
+          onEdit: (key, i) => (key === "plus" ? this._go("areas") : this._go("room", { path: ["rooms", i] })),
+        }),
+        txt("p", "hint", "Tippe auf einen Raum, um sein Pop-up zu gestalten. Gedrückt halten verschiebt ihn."),
+        this._row("mdi:palette", "Farben der Leiste", `${colorName(c.color || BLUE)}, bei Licht an ${colorName(c.active_color || YELLOW)}`, () => this._go("barcolors")),
+        txt("h3", "", "Durchsichtigkeit"),
+        this._segment([[100, "Keine"], [88, "Wenig"], [74, "Mittel"], [50, "Stark"]], opacity, (v) => this._set(["opacity"], v)),
+        this._more(BAR_SCHEMA, [], { opacity: 74, blur: 5, fixed: true }),
+      ],
+    };
+  }
+
+  _page_barcolors() {
+    const c = this._config;
+    return {
+      title: "Farben der Leiste",
+      content: [
+        this._barPreview(),
+        txt("h3", "", "Normal"),
+        this._dots(c.color || BLUE, (v) => this._set(["color"], v)),
+        txt("h3", "", "Wenn Licht an ist"),
+        this._dots(c.active_color || YELLOW, (v) => {
+          // Räume mit eigener Regel „Licht im Raum an“ ziehen mit.
+          const old = String(cssColor(c.active_color || YELLOW));
+          const rooms = list(c.rooms).map((r) =>
+            r && r.color_rules ? { ...r, color_rules: r.color_rules.map((x) => (x.area && String(cssColor(x.color)) === old ? { ...x, color: v } : x)) } : r
+          );
+          this._set([], { ...this._config, active_color: v, rooms });
+        }),
+      ],
+    };
+  }
+
+  _page_room({ path }) {
+    const r = this._get(path);
+    if (!r) return { title: "Raum", content: [] };
+    const tap = r.tap_action && r.tap_action.action === "navigate" ? r.tap_action.navigation_path : undefined;
+    return {
+      title: r.name || "Raum",
+      content: [
+        ...(r.popup ? [this._designer(path), ...this._popupRows(path)] : [tap && txt("p", "note", `Springt beim Antippen bisher zu ${tap}.`), ...this._popupStart(path)]),
+        txt("h3", "", "Button in der Leiste"),
+        this._row("mdi:format-text", "Name und Symbol", r.name || "", () => this._go("name", { path })),
+        this._row("mdi:palette", "Farben", r.color ? colorName(r.color) : "Wie die Leiste", () => this._go("colors", { path, kind: "room" })),
+        ...this._move(["rooms"], path[1], this._config.rooms.length),
+        this._more(BUTTON_SCHEMA, path),
+        this._delete("Raum löschen", () => {
+          this._stack.pop();
+          this._set(["rooms"], this._config.rooms.filter((_, i) => i !== path[1]));
+        }),
+      ],
+    };
+  }
+
+  /* --- Umwandlung für ha-form --- */
 
   // Der Farbwähler braucht [r, g, b], im YAML soll aber die ursprüngliche Schreibweise stehen.
   // Aktionen und fremde Karten bleiben unberührt (dort heißt "color" etwas anderes).
@@ -1269,36 +2563,17 @@ class TafelEditor extends HTMLElement {
       );
     return node;
   }
-
-  _render() {
-    if (!this._config || !this._hass) return;
-    if (!this._form) {
-      this._colors = new Map();
-      this._form = document.createElement("ha-form");
-      this._form.computeLabel = (s) => LABELS[s.name] || s.name;
-      this._form.schema = this.constructor.schema;
-      this._form.addEventListener("value-changed", (ev) => {
-        ev.stopPropagation();
-        this._commit(this._fromForm(ev.detail.value));
-      });
-      this.append(this._form);
-    }
-    this._form.hass = this._hass;
-    if (this._shown !== this._config) {
-      this._shown = this._config;
-      this._form.data = { ...this.constructor.defaults, ...this._toForm(this._config) };
-    }
-    this._renderPopups();
+}
+class TafelCardEditor extends TafelEditor {
+  _home() {
+    return { name: "card", path: [] };
   }
 }
-class TafelCardEditor extends TafelEditor {}
-TafelCardEditor.schema = CARD_SCHEMA;
-TafelCardEditor.defaults = {};
-TafelCardEditor.popupKeys = [["", "Karte"], ["sub_buttons", "Sub-Button"], ["expand_buttons", "Aufklapp-Button"]];
-class TafelRaumleisteEditor extends TafelEditor {}
-TafelRaumleisteEditor.schema = BAR_SCHEMA;
-TafelRaumleisteEditor.popupKeys = [["rooms", "Raum"]];
-TafelRaumleisteEditor.defaults = { opacity: 74, blur: 5, fixed: true };
+class TafelRaumleisteEditor extends TafelEditor {
+  _home() {
+    return { name: "bar" };
+  }
+}
 
 /* ---------- Anmeldung ---------- */
 
