@@ -102,7 +102,7 @@ Ohne `tap_action` schaltet der Button seine `entity` direkt um (Licht, Schalter,
 
 Aktionen: `perform-action`, `toggle`, `popup`, `navigate`, `url`, `more-info`, `none` und `step` (Heizung um `step` Grad verstellen, z. B. `step: 0.5`).
 
-Verlangt deine Alarmanlage einen Code, muss er in der Aktion unter `data` als `code` stehen. Er ist dann für jeden lesbar, der das Dashboard bearbeiten kann.
+Verlangt eine Alarmanlage oder ein Schloss einen Code, erscheint beim Antippen ein Zahlenfeld. Der Code wird nicht gespeichert. Ist in Home Assistant ein Standardcode hinterlegt, wird nicht gefragt.
 
 ## Fenster: `popup`
 

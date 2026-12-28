@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -147,6 +147,100 @@ function defaultAction(entity) {
   return { action: "none" };
 }
 
+/** Gerät, das für diese Aktion einen Code verlangt, sonst undefined. */
+async function needsCode(hass, domain, service, data, target) {
+  if (data.code || !["alarm_control_panel", "lock"].includes(domain)) return undefined;
+  for (const id of list((target && target.entity_id) || data.entity_id)) {
+    const st = hass.states[id];
+    if (!st || !st.attributes.code_format) continue;
+    if (domain === "alarm_control_panel" && service !== "alarm_disarm" && st.attributes.code_arm_required === false) continue;
+    // In Home Assistant kann ein Standardcode hinterlegt sein, den setzt es selbst ein.
+    const entry = await hass.callWS({ type: "config/entity_registry/get", entity_id: id }).catch(() => undefined);
+    const options = (entry && entry.options && entry.options[domain]) || {};
+    if (!options.default_code) return st;
+  }
+  return undefined;
+}
+
+const CODE_STYLE = `
+  dialog { width: 300px; max-width: 92vw; padding: 18px; border: 0; border-radius: 24px; box-sizing: border-box; user-select: none;
+    background: var(--card-background-color, #fff); color: var(--primary-text-color, #15181c); font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+  dialog::backdrop { background: rgba(0, 0, 0, .5); }
+  h2 { margin: 0 0 12px; font-size: 18px; text-align: center; }
+  input { width: 100%; box-sizing: border-box; height: 52px; margin-bottom: 12px; font-size: 24px; text-align: center; border-radius: 14px;
+    border: 1px solid var(--divider-color, #ccc); background: none; color: inherit; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  button { height: 56px; border: 0; border-radius: 14px; font: inherit; font-size: 22px; cursor: pointer; color: inherit;
+    background: var(--secondary-background-color, #e8e8e8); }
+  .last { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .last button { font-size: 16px; font-weight: 500; } .last .ok { background: #0063b1; color: #fff; }
+`;
+
+let codeOpen = false;
+
+/** Fragt den Code ab. Er wird nur für diesen einen Aufruf benutzt und nirgends gespeichert. */
+function askCode(el, st) {
+  return new Promise((resolve) => {
+    const make = (tag, text, onClick) => {
+      const x = document.createElement(tag);
+      x.textContent = text;
+      if (onClick) {
+        x.type = "button";
+        x.addEventListener("click", onClick);
+      }
+      return x;
+    };
+    const dialog = document.createElement("dialog");
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", "Code");
+    const numeric = st.attributes.code_format === "number" || /^[\^(]*(\\d|\[0-9\])/.test(st.attributes.code_format);
+    // Beim Zahlenfeld soll die Bildschirmtastatur nicht zusätzlich aufgehen.
+    if (numeric) input.inputMode = "none";
+    let code;
+    const done = () => {
+      code = input.value;
+      dialog.close();
+    };
+    const pad = make("div", "");
+    pad.className = "pad";
+    if (numeric) {
+      const type = (d) => () => (input.value += d);
+      pad.append(...["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => make("button", d, type(d))), make("span", ""), make("button", "0", type("0")));
+      const del = make("button", "⌫", () => (input.value = input.value.slice(0, -1)));
+      del.setAttribute("aria-label", "Letzte Ziffer löschen");
+      pad.append(del);
+    }
+    const ok = make("button", "Bestätigen", done);
+    ok.className = "ok";
+    const last = make("div", "");
+    last.className = "last";
+    last.append(make("button", "Abbrechen", () => dialog.close()), ok);
+    dialog.append(make("style", CODE_STYLE), make("h2", `Code für ${st.attributes.friendly_name || st.entity_id}`), input, pad, last);
+    // Tasten und Tipper gehören nur dem Codefeld, nicht der Karte oder dem Pop-up dahinter.
+    ["click", "pointerdown", "keydown", "keyup"].forEach((t) => dialog.addEventListener(t, (e) => e.stopPropagation()));
+    dialog.addEventListener("click", (e) => e.target === dialog && dialog.close());
+    input.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      // Sonst drückt dieselbe Taste gleich noch den Button, der den Fokus zurückbekommt.
+      e.preventDefault();
+      done();
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(code);
+    });
+    // Eigener Schattenbereich, damit Stile weder hinein noch heraus wirken.
+    const host = document.createElement("div");
+    host.attachShadow({ mode: "open" }).append(dialog);
+    dialog.addEventListener("close", () => host.remove());
+    (el.shadowRoot || document.body).append(host);
+    dialog.showModal();
+    input.focus();
+  });
+}
+
 async function runAction(el, hass, action, entity) {
   switch (action.action) {
     case "none":
@@ -162,7 +256,14 @@ async function runAction(el, hass, action, entity) {
     case "call-service": {
       const [domain, service] = String(action.perform_action || action.service || "").split(".");
       if (!domain || !service) throw new Error("perform_action fehlt");
-      return hass.callService(domain, service, action.data || action.service_data || {}, action.target);
+      const data = action.data || action.service_data || {};
+      const locked = await needsCode(hass, domain, service, data, action.target);
+      if (!locked) return hass.callService(domain, service, data, action.target);
+      // Schnelles Doppeltippen soll kein zweites Zahlenfeld öffnen.
+      if (codeOpen) return undefined;
+      codeOpen = true;
+      const code = await askCode(el, locked).finally(() => (codeOpen = false));
+      return code ? hass.callService(domain, service, { ...data, code }, action.target) : undefined;
     }
     case "step": {
       // Heizung um einen Schritt wärmer oder kälter stellen
