@@ -22,7 +22,7 @@ Im Dashboard *Karte hinzufügen* und nach „Tafel“ suchen.
 
 ![Editor für einen Button](bilder/editor-button.png)
 
-**Raumleiste:** Räume ankreuzen (sie kommen aus den Bereichen in Home Assistant) oder von Hand anlegen. Ein Tipp auf den Raum öffnet sein Pop-up zum Gestalten: Teile hinzufügen, antippen zum Ändern, gedrückt halten zum Verschieben.
+**Raumleiste:** Räume ankreuzen (sie kommen aus den Bereichen in Home Assistant) oder von Hand anlegen. Ein Tipp auf den Raum öffnet sein Pop-up zum Gestalten: Teile hinzufügen, antippen zum Ändern, gedrückt halten zum Verschieben. Die Räume selbst sortierst du unter *Reihenfolge*.
 
 ![Editor für ein Pop-up](bilder/editor-popup.png)
 
@@ -69,6 +69,7 @@ sub_buttons:
 
 | `style` | `glass`: durchscheinend, die Farbe steckt dann in Symbol und Regler. Ohne Angabe farbig |
 | `layout` | `separator` (Trennzeile, auf Wunsch mit Sub-Buttons) oder `gauge` (Rundanzeige, dazu `min` und `max`) |
+| `size`, `sub_button_size` | Größe der Karte und der Sub-Buttons: `small`, `medium`, `large` oder 50 bis 200 (Prozent) |
 | `slider` | `true`: Regler für Helligkeit, Rollo-Position, Lautstärke, Lüfter oder Zahlen |
 
 `secondary: last_changed` zeigt, seit wann der Zustand gilt, z. B. „Vor 5 Minuten“.
@@ -143,6 +144,30 @@ Antippen öffnet das Fenster. Hat der Button schon eine `tap_action`, öffnet es
 
 Alle Lichter mit Regler, die eingeschalteten oben. `area` beschränkt auf einen Bereich, `show_off: false` blendet ausgeschaltete aus, `style: solid` zeigt farbige Karten.
 
+## Querstapel: `custom:tafel-querstapel`
+
+![Editor für einen Querstapel](bilder/editor-querstapel.png)
+
+Mehrere Buttons nebeneinander, im Dashboard oder in einem Pop-up. Weitere rutschen in die nächste Zeile.
+
+```yaml
+type: custom:tafel-querstapel
+columns: 4
+style: glass
+cards:
+  - type: custom:tafel-card
+    style: glass
+    entity: light.kueche
+    tap_action:
+      action: toggle
+```
+
+| Option | Bedeutung |
+|---|---|
+| `columns` | Anzahl nebeneinander, 1 bis 6 (Standard 3). Ab 3 steht der Text unter dem Symbol |
+| `cards` | Beliebige Karten |
+| `size` | Größe aller Buttons ohne eigene Größe |
+
 ## Raumleiste: `custom:tafel-raumleiste`
 
 Einmal pro Ansicht einfügen, die Stelle ist egal. Im Bearbeitungsmodus steht sie zum Einstellen im normalen Ablauf.
@@ -164,6 +189,9 @@ rooms:
 | `rooms` | Räume, gleiche Optionen wie Sub-Buttons |
 | `color`, `active_color` | Grundfarbe und Farbe, wenn die `entity` an ist |
 | `style` | `glass`: durchscheinende Buttons mit Rahmen, ohne Angabe farbig |
+| `size` | Größe der Buttons: `small`, `medium`, `large` oder 50 bis 200 (Prozent) |
+| `size_mobile` | Andere Größe auf dem Handy |
+| `labels` | `none`: nur Symbole, `desktop`: Namen nur auf großen Bildschirmen |
 | `opacity` | Deckkraft in Prozent, 10 bis 100 (Standard 74) |
 | `blur` | Unschärfe dahinter in Pixeln (Standard 5) |
 | `fixed` | `false`: Leiste scrollt mit |

@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -344,25 +344,25 @@ const STYLE = `
   button { font: inherit; color: inherit; border: 0; margin: 0; background: none; cursor: pointer; }
   .press { -webkit-tap-highlight-color: transparent; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
   .press:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
-  .card { border-radius: var(--tafel-radius, 18px); padding: 14px 16px; font-family: var(--ha-font-family-body, Roboto, sans-serif);
+  .card { border-radius: var(--tafel-radius, calc(18px * var(--s, 1))); padding: calc(14px * var(--s, 1)) calc(16px * var(--s, 1)); font-family: var(--ha-font-family-body, Roboto, sans-serif);
     transition: background-color .35s, color .35s; }
-  .top { display: flex; align-items: center; gap: 10px; min-height: 46px; }
+  .top { display: flex; align-items: center; gap: calc(10px * var(--s, 1)); min-height: calc(46px * var(--s, 1)); }
   .main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; text-align: left; padding: 0; border-radius: 10px; }
   .main.idle { cursor: default; }
-  .main > ha-icon, .main > ha-state-icon { --mdc-icon-size: 30px; flex: none; }
+  .main > ha-icon, .main > ha-state-icon { --mdc-icon-size: calc(30px * var(--s, 1)); flex: none; }
   .text { flex: 1; min-width: 0; }
   .name, .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .name { font-size: 18px; font-weight: 700; line-height: 1.25; }
-  .sub { font-size: 15px; line-height: 1.35; }
-  .badge { font-size: 14px; font-weight: 500; padding: 5px 9px; border-radius: 8px; white-space: nowrap; }
-  .value { font-size: 30px; font-weight: 700; white-space: nowrap; line-height: 1; }
+  .name { font-size: calc(18px * var(--s, 1)); font-weight: 700; line-height: 1.25; }
+  .sub { font-size: calc(15px * var(--s, 1)); line-height: 1.35; }
+  .badge { font-size: calc(14px * var(--s, 1)); font-weight: 500; padding: calc(5px * var(--s, 1)) calc(9px * var(--s, 1)); border-radius: calc(8px * var(--s, 1)); white-space: nowrap; }
+  .value { font-size: calc(30px * var(--s, 1)); font-weight: 700; white-space: nowrap; line-height: 1; }
   .subs { display: flex; gap: 10px; flex: none; }
   .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
-  .btn { display: flex; align-items: center; justify-content: center; gap: 8px; height: 44px; min-width: 44px; padding: 0 10px;
-    border-radius: 13px; font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden;
+  .btn { display: flex; align-items: center; justify-content: center; gap: calc(8px * var(--b, 1)); height: calc(44px * var(--b, 1)); min-width: calc(44px * var(--b, 1)); padding: 0 calc(10px * var(--b, 1));
+    border-radius: calc(13px * var(--b, 1)); font-size: calc(15px * var(--b, 1)); font-weight: 500; white-space: nowrap; overflow: hidden;
     background: color-mix(in srgb, currentColor 18%, transparent); transition: background-color .35s, color .35s, transform .1s; }
   .btn span { overflow: hidden; text-overflow: ellipsis; }
-  .btn ha-icon { --mdc-icon-size: 22px; flex: none; }
+  .btn ha-icon { --mdc-icon-size: calc(22px * var(--b, 1)); flex: none; }
   .btn:active { transform: scale(.95); }
   .chev { padding: 8px 0 8px 4px; }
   .chev ha-icon { display: block; transition: transform .2s; }
@@ -373,11 +373,11 @@ const STYLE = `
   .btn.selected { outline: 3px solid currentColor; outline-offset: 2px; }
   .btn.drag { opacity: .5; }
   .top.wrap { flex-wrap: wrap; } .top.wrap .main { flex: 1 1 170px; } .top.wrap .subs { flex: 0 1 auto; flex-wrap: wrap; }
-  :host([compact]) .card { padding: 12px 6px; }
+  :host([compact]) .card { padding: calc(12px * var(--s, 1)) calc(6px * var(--s, 1)); }
   :host([compact]) .top, :host([compact]) .main { flex-direction: column; gap: 6px; text-align: center; width: 100%; }
-  :host([compact]) .text { width: 100%; } :host([compact]) .name { font-size: 14px; } :host([compact]) .sub { font-size: 13px; }
-  :host([compact]) .value { font-size: 20px; }
-  .slider { position: relative; flex: 0 1 44%; min-width: 80px; height: 44px; border-radius: 22px; overflow: hidden; cursor: pointer;
+  :host([compact]) .text { width: 100%; } :host([compact]) .name { font-size: calc(14px * var(--s, 1)); } :host([compact]) .sub { font-size: calc(13px * var(--s, 1)); }
+  :host([compact]) .value { font-size: calc(20px * var(--s, 1)); }
+  .slider { position: relative; flex: 0 1 44%; min-width: calc(80px * var(--s, 1)); height: calc(44px * var(--s, 1)); border-radius: calc(22px * var(--s, 1)); overflow: hidden; cursor: pointer;
     touch-action: pan-y; background: color-mix(in srgb, var(--fill, currentColor) 28%, transparent); }
   .slider:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
   .slider i { position: absolute; inset: 0 auto 0 0; min-width: 0; border-radius: 22px; background: var(--fill, currentColor); transition: width .2s; }
@@ -390,19 +390,25 @@ const STYLE = `
   :host([layout="gauge"]) .card { padding: 12px 8px; }
   :host([layout="gauge"]) .main { flex-direction: column; gap: 2px; text-align: center; }
   :host([layout="gauge"]) .main > ha-icon, :host([layout="gauge"]) .main > ha-state-icon { display: none !important; }
-  :host([layout="gauge"]) .text { width: 100%; } :host([layout="gauge"]) .name { font-size: 15px; font-weight: 500; }
+  :host([layout="gauge"]) .text { width: 100%; } :host([layout="gauge"]) .name { font-size: calc(15px * var(--s, 1)); font-weight: 500; }
   .arc { position: relative; width: 100%; max-width: 130px; } .arc svg { display: block; width: 100%; }
-  .arc b { position: absolute; left: 0; right: 0; bottom: 0; font-size: 17px; font-weight: 500; white-space: nowrap; }
+  .arc b { position: absolute; left: 0; right: 0; bottom: 0; font-size: calc(17px * var(--s, 1)); font-weight: 500; white-space: nowrap; }
   .arc path { fill: none; stroke-width: 11; } .arc path:first-child { stroke: color-mix(in srgb, currentColor 18%, transparent); }
   .arc path + path { stroke: var(--bg); transition: stroke-dasharray .4s; }
   :host([glass]) .card { background: color-mix(in srgb, var(--card-background-color, #fff) 45%, transparent);
     border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 22%, transparent); box-shadow: none; padding: 9px 14px; border-radius: 24px; }
-  :host([glass]) .main > ha-icon, :host([glass]) .main > ha-state-icon { --mdc-icon-size: 26px; width: 46px; height: 46px; border-radius: 50%;
+  :host([glass]) .main > ha-icon, :host([glass]) .main > ha-state-icon { --mdc-icon-size: calc(26px * var(--s, 1)); width: calc(46px * var(--s, 1)); height: calc(46px * var(--s, 1)); border-radius: 50%;
     display: grid; place-items: center; background: var(--chip, color-mix(in srgb, currentColor 14%, transparent)); color: var(--chip-text, inherit); transition: background-color .35s; }
-  :host([glass]) .name { font-size: 17px; font-weight: 500; }
-  :host([glass]) .value { font-size: 20px; font-weight: 500; }
+  :host([glass]) .name { font-size: calc(17px * var(--s, 1)); font-weight: 500; }
+  :host([glass]) .value { font-size: calc(20px * var(--s, 1)); font-weight: 500; }
   :host([glass]) .btn { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text-color, #15181c) 16%, transparent); }
   :host([glass][layout="separator"]) .main > ha-icon, :host([glass][layout="separator"]) .main > ha-state-icon { width: auto; height: auto; background: none; color: inherit; }
+  :host([glass][compact]) .card { padding: calc(9px * var(--s, 1)) 6px; } :host([glass][compact]) .name { font-size: calc(15px * var(--s, 1)); line-height: 1.2; }
+  :host([compact]) .arc { max-width: 104px; } :host([compact]) .arc b { font-size: calc(15px * var(--s, 1)); }
+  :host([compact]) .slider { flex: none; width: 100%; }
+  :host([fill]), :host([fill]) .card { height: 100%; }
+  :host([fill]) .card { display: grid; align-content: center; grid-template-columns: minmax(0, 1fr); }
+  :host([compact]) .name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; hyphens: auto; }
   .blink { animation: blink 1s ease-in-out infinite; }
   .ok { animation: ok .5s ease-out; }
   @keyframes blink { 50% { filter: brightness(1.45); box-shadow: 0 0 0 4px color-mix(in srgb, var(--bg, ${RED}) 40%, transparent); } }
@@ -482,6 +488,28 @@ const columnsOf = (cfg) => {
   return cols ? Math.min(12, Math.max(1, cols)) : 12;
 };
 
+/** Erzeugt Karten für owner._cards und tauscht sie aus, wenn sie (z. B. aus HACS nachgeladen) darum bitten. */
+function cardMaker(helpers, owner, prepare) {
+  const create = (cfg) => {
+    const card = helpers.createCardElement(cfg);
+    prepare(card, cfg);
+    card.hass = owner._hass;
+    card.addEventListener(
+      "ll-rebuild",
+      (ev) => {
+        ev.stopPropagation();
+        const i = owner._cards.indexOf(card);
+        if (i < 0) return;
+        owner._cards[i] = create(cfg);
+        card.replaceWith(owner._cards[i]);
+      },
+      { once: true }
+    );
+    return card;
+  };
+  return create;
+}
+
 let popupCount = 0;
 
 class TafelPopup extends HTMLElement {
@@ -551,25 +579,10 @@ class TafelPopup extends HTMLElement {
     }
     const helpers = await window.loadCardHelpers();
     if (this._closed) return;
-    const create = (cfg) => {
-      const card = helpers.createCardElement(cfg);
+    const create = cardMaker(helpers, this, (card, cfg) => {
       card.style.gridColumn = `span ${columnsOf(cfg)}`;
       card.toggleAttribute("compact", columnsOf(cfg) <= 3);
-      card.hass = this._host._hass;
-      // Nachgeladene Karten (z. B. aus HACS) bitten so um einen Neuaufbau.
-      card.addEventListener(
-        "ll-rebuild",
-        (ev) => {
-          ev.stopPropagation();
-          const i = this._cards.indexOf(card);
-          if (i < 0) return;
-          this._cards[i] = create(cfg);
-          card.replaceWith(this._cards[i]);
-        },
-        { once: true }
-      );
-      return card;
-    };
+    });
     this._cards = configs.map(create);
     this._body.append(...this._cards);
   }
@@ -694,6 +707,9 @@ class TafelPopup extends HTMLElement {
     if (TafelPopup.current === (this._parent && !this._parent._closed ? this._parent : undefined) && this._opts.source.isConnected) this._opts.source.focus({ preventScroll: true });
   }
 }
+
+/** „small“, „medium“, „large“ oder Prozent. */
+const sizeOf = (v) => ({ small: 0.78, medium: 1, large: 1.3 })[v] || Math.min(2, Math.max(0.5, (Number(v) || 100) / 100));
 
 /* ---------- Button (Sub-Button und Raum) ---------- */
 
@@ -915,6 +931,8 @@ class TafelCard extends TafelBase {
     });
     this._config = config;
     this.toggleAttribute("glass", config.style === "glass");
+    this.style.setProperty("--s", sizeOf(config.size));
+    this.style.setProperty("--b", sizeOf(config.sub_button_size));
     if (config.layout) this.setAttribute("layout", config.layout);
     else this.removeAttribute("layout");
     this._entities = collectEntities(config);
@@ -1031,7 +1049,7 @@ class TafelCard extends TafelBase {
   }
 
   getGridOptions() {
-    return { columns: 12, min_columns: 6 };
+    return { columns: 12, min_columns: 3 };
   }
 
   _build() {
@@ -1319,12 +1337,94 @@ class TafelLichter extends HTMLElement {
   }
 }
 
+/* ---------- Querstapel ---------- */
+
+/** Mehrere Karten nebeneinander. Was nicht in die Zeile passt, rutscht in die nächste. */
+class TafelQuerstapel extends HTMLElement {
+  static getConfigElement() {
+    return document.createElement("tafel-querstapel-editor");
+  }
+
+  static getStubConfig() {
+    return { columns: 3, style: "glass", cards: [] };
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._cards = [];
+  }
+
+  setConfig(config) {
+    if (!config || (config.cards && !Array.isArray(config.cards))) throw new Error("cards muss eine Liste sein");
+    this._config = config;
+    this._load();
+  }
+
+  async _load() {
+    const config = this._config;
+    const helpers = await window.loadCardHelpers();
+    if (config !== this._config) return;
+    const n = stackColumns(config);
+    const style = document.createElement("style");
+    style.textContent = `:host { display: block; } div { display: grid; gap: 10px; grid-template-columns: repeat(${n}, minmax(0, 1fr)); }
+      div > * { min-width: 0; } p { grid-column: 1 / -1; margin: 0; padding: 18px; text-align: center; border-radius: 18px; border: 2px dashed var(--divider-color, #ccc); color: var(--secondary-text-color, #555); }`;
+    const create = cardMaker(helpers, this, (card) => stackCard(card, n, this._preview));
+    this._cards = list(config.cards).filter(Boolean).map((c) => create(stackConfig(config, c)));
+    const box = h("div", "", ...this._cards);
+    if (!this._cards.length) {
+      const empty = h("p");
+      empty.textContent = "Querstapel: noch keine Buttons";
+      box.append(empty);
+    }
+    this.shadowRoot.replaceChildren(style, box);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._cards.forEach((c) => (c.hass = hass));
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set preview(v) {
+    this._preview = !!v;
+    this._cards.forEach((c) => (c.preview = !!v));
+  }
+
+  get preview() {
+    return this._preview;
+  }
+
+  getCardSize() {
+    return 2 * Math.max(1, Math.ceil(this._cards.length / stackColumns(this._config || {})));
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 3 };
+  }
+}
+
+const stackColumns = (c) => Math.min(6, Math.max(1, Number(c.columns) || 3));
+/** Die Größe des Stapels gilt für alle Buttons ohne eigene Größe. */
+const stackConfig = (stack, c) => (stack.size && !c.size && c.type === "custom:tafel-card" ? { ...c, size: stack.size } : c);
+function stackCard(card, n, preview) {
+  card.setAttribute("fill", "");
+  card.toggleAttribute("compact", n > 2);
+  if (preview) card.preview = true;
+}
+
 /* ---------- Raumleiste ---------- */
 
 const BAR_STYLE = `
-  .bar { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; padding: 6px; }
+  .bar { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; padding: 6px; overscroll-behavior-x: contain; }
+  .bar .btn ha-icon { --mdc-icon-size: calc(24px * var(--s, 1)); }
+  :host([icons]) .bar .btn { padding: 0 calc(10px * var(--s, 1)); }
+  :host([icons]) .bar .btn ha-icon:not([hidden]) + span { display: none; }
   .bar::-webkit-scrollbar { display: none; }
-  .bar .btn { flex: 1 0 auto; height: 56px; border-radius: 16px; font-size: 16px; padding: 0 16px;
+  .bar .btn { flex: 1 0 auto; height: calc(56px * var(--s, 1)); min-width: calc(56px * var(--s, 1)); border-radius: calc(16px * var(--s, 1)); font-size: calc(16px * var(--s, 1)); padding: 0 calc(16px * var(--s, 1));
     backdrop-filter: blur(var(--tafel-blur, 5px)); -webkit-backdrop-filter: blur(var(--tafel-blur, 5px)); }
   .bar.wrap { flex-wrap: wrap; overflow: visible; } .bar.wrap .btn { flex: 0 1 auto; }
   .bar .btn.selected { outline-color: var(--primary-text-color); }
@@ -1381,6 +1481,7 @@ class TafelRaumleiste extends TafelBase {
       if (edit.plus) this._bar.append(plusButton("Raum hinzufügen", () => edit.onEdit("plus")));
       if (edit.onSort) sortable(this._buttons.map((b) => b.el), edit.onSort);
     }
+    this._size();
     this._bar.style.setProperty("--tafel-blur", `${Number(config.blur ?? 5)}px`);
     const style = document.createElement("style");
     style.textContent = STYLE + BAR_STYLE;
@@ -1430,8 +1531,18 @@ class TafelRaumleiste extends TafelBase {
     this._padded = undefined;
   }
 
+  /** Auf dem Handy gelten auf Wunsch eigene Größe und Beschriftung. */
+  _size() {
+    const c = this._config;
+    const phone = window.innerWidth < 600;
+    this._scale = sizeOf((phone && c.size_mobile) || c.size);
+    this.style.setProperty("--s", this._scale);
+    this.toggleAttribute("icons", c.labels === "none" || (phone && c.labels === "desktop"));
+  }
+
   _position() {
     if (!this._bar) return;
+    this._size();
     // Außerhalb einer Ansicht (Kartenauswahl, Fenster) nie fest, sonst verdeckt sie dort die Bedienung.
     const fixed = !!this._view && !this._preview && this._config.fixed !== false;
     this.classList.toggle("fixed", fixed);
@@ -1445,7 +1556,7 @@ class TafelRaumleiste extends TafelBase {
       this._bar.style.right = `${Math.max(0, document.documentElement.clientWidth - rect.right) + 8}px`;
     }
     // Platz am Seitenende, damit die letzte Karte nicht verdeckt bleibt.
-    this._view.style.paddingBottom = "84px";
+    this._view.style.paddingBottom = `${Math.round(56 * this._scale) + 28}px`;
     this._padded = this._view;
   }
 
@@ -1608,7 +1719,14 @@ function glassy(card) {
   );
   return { ...rest, style: "glass", ...(subs.length ? { sub_buttons: subs } : {}) };
 }
-const isOwnCard = (c) => ["custom:tafel-card", "custom:tafel-lichter"].includes(c.type);
+const STACK = "custom:tafel-querstapel";
+const isOwnCard = (c) => ["custom:tafel-card", "custom:tafel-lichter", STACK].includes(c.type);
+/** Aussehen setzen, bei Querstapeln samt Inhalt. */
+function restyle(c, style) {
+  if (!isOwnCard(c)) return c;
+  const next = setAt(c, ["style"], style || (c.type === "custom:tafel-lichter" ? "solid" : undefined));
+  return c.type === STACK ? { ...next, cards: list(c.cards).map((x) => restyle(x, style)) } : next;
+}
 
 const CONTACT_ICONS = { window: ["mdi:window-closed-variant", "mdi:window-open-variant"] };
 
@@ -1735,7 +1853,7 @@ const LABELS = {
   sub_buttons: "Sub-Buttons", expand_buttons: "Buttons zum Aufklappen", sub_button_layout: "Platz der Sub-Buttons",
   tap_action: "Antippen", hold_action: "Lange drücken", rooms: "Räume", active_color: "Farbe bei Licht an",
   opacity: "Deckkraft", blur: "Unschärfe dahinter", fixed: "Fest am unteren Rand",
-  min: "Kleinster Wert", max: "Größter Wert", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
+  size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
 };
 const field = (label, selector) => ({ label, selector });
 const RULE_FIELDS = {
@@ -1875,6 +1993,11 @@ const EDITOR_STYLE = `
   .plus { grid-column: 1 / -1; min-height: 56px; border-radius: 14px; border: 2px dashed var(--primary-color); color: var(--primary-color);
     display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 500; }
   .drag { opacity: .5; }
+  .order { display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 6px 4px 6px 10px; margin-bottom: 6px; border-radius: 14px; background: var(--secondary-background-color); user-select: none; -webkit-user-select: none; }
+  .order span { flex: 1; min-width: 0; margin-left: 10px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+  .order .grip { width: 44px; height: 48px; display: grid; place-items: center; cursor: grab; touch-action: none; }
+  .grid.stack { padding: 12px; }
+  .grid.stack .cell { display: grid; }
 `;
 
 /** Der Stapel-Editor lädt Kartenauswahl und Karten-Editor von Home Assistant nach. */
@@ -1910,7 +2033,7 @@ const txt = (tag, cls, text) => {
   return el;
 };
 
-/** Gedrückt halten und schieben. done bekommt die neue Reihenfolge als Indizes. */
+/** Gedrückt halten und schieben, an einem Griff (.grip) sofort. done bekommt die neue Reihenfolge als Indizes. */
 function sortable(items, done) {
   items.forEach((item, index) => {
     item._index = index;
@@ -1937,11 +2060,13 @@ function sortable(items, done) {
     item.addEventListener("pointerdown", (e) => {
       if (e.button) return;
       start = [e.clientX, e.clientY];
-      timer = setTimeout(() => {
+      const go = () => {
         active = true;
         item.classList.add("drag");
         item.setPointerCapture(e.pointerId);
-      }, 300);
+      };
+      if (e.target.closest(".grip")) go();
+      else timer = setTimeout(go, 300);
     });
     item.addEventListener("pointermove", (e) => {
       if (!active) {
@@ -2143,6 +2268,20 @@ class TafelEditor extends HTMLElement {
     return box;
   }
 
+  /** Klein, Mittel, Groß oder stufenlos. */
+  _sizePick(label, path, key) {
+    const now = this._get([...path, key]);
+    const own = typeof now === "number";
+    return [
+      txt("h3", "", label),
+      this._segment([["small", "Klein"], [undefined, "Mittel"], ["large", "Groß"], ["own", "Eigene"]], own ? "own" : now, (v) => this._set([...path, key], v === "own" ? 100 : v)),
+      own &&
+        this._form([{ name: key, selector: { number: { min: 50, max: 200, step: 5, mode: "slider", unit_of_measurement: "%" } } }], { [key]: now }, (v) =>
+          this._set([...path, key], v[key], false)
+        ),
+    ].filter(Boolean);
+  }
+
   _delete(label, onClick) {
     return this._row("mdi:delete-outline", label, "", onClick, { cls: "del", end: "" });
   }
@@ -2323,6 +2462,8 @@ class TafelEditor extends HTMLElement {
         c.style === "glass" && txt("p", "hint", "Bei Glas färben sich Symbol und Regler, nicht die ganze Karte."),
         txt("h3", "", "Art"),
         this._segment([[undefined, "Button"], ["separator", "Trennzeile"], ["gauge", "Rundanzeige"]], c.layout, put("layout")),
+        ...this._sizePick("Größe der Karte", path, "size"),
+        ...(list(c.sub_buttons).length ? this._sizePick("Größe der Sub-Buttons", path, "sub_button_size") : []),
         !c.layout && sliderOf(st) && check("Schieberegler, z. B. für Helligkeit", !!c.slider, (v) => put("slider")(v || undefined)),
         c.entity && check("Zeigen, seit wann der Zustand gilt", c.secondary === "last_changed", (v) => put("secondary")(v ? "last_changed" : undefined)),
         c.layout === "gauge" &&
@@ -2631,7 +2772,7 @@ class TafelEditor extends HTMLElement {
     const walk = (node, at, label) => {
       if (!node || typeof node !== "object") return;
       if (node.popup && list(node.popup.cards).length && at.join() !== path.join()) found.push({ label: node.name || label, popup: node.popup });
-      ["rooms", "sub_buttons", "expand_buttons"].forEach((k) => list(node[k]).forEach((n, i) => walk(n, [...at, k, i], `Button ${i + 1}`)));
+      ["rooms", "sub_buttons", "expand_buttons", "cards"].forEach((k) => list(node[k]).forEach((n, i) => walk(n, [...at, k, i], `Button ${i + 1}`)));
     };
     walk(this._config, [], "Karte");
     return found;
@@ -2704,7 +2845,7 @@ class TafelEditor extends HTMLElement {
       txt("h3", "", "Aussehen"),
       this._segment([["glass", "Glas"], [undefined, "Farbig"]], p.style, (v) =>
         // Die eigenen Karten im Pop-up ziehen mit um.
-        this._set([...path, "popup"], setAt({ ...p, cards: list(p.cards).map((c) => (isOwnCard(c) ? setAt(c, ["style"], v || (c.type === "custom:tafel-lichter" ? "solid" : undefined)) : c)) }, ["style"], v))
+        this._set([...path, "popup"], setAt({ ...p, cards: list(p.cards).map((c) => restyle(c, v)) }, ["style"], v))
       ),
       txt("h3", "", "Einstellungen"),
       this._row("mdi:pencil", "Kopfzeile", "Titel, Farbe und Messwerte", () => this._go("popuphead", { path })),
@@ -2747,19 +2888,28 @@ class TafelEditor extends HTMLElement {
       note.style.gridColumn = "1 / -1";
       grid.append(note);
     }
-    const cells = list(p.cards).map((cfg, i) => {
+    const cells = this._fillGrid(grid, cardsPath, selected);
+    return h("div", "", box, selected === undefined && cells.length ? txt("p", "hint", "Antippen zum Ändern, gedrückt halten zum Verschieben.") : null);
+  }
+
+  /** Echte, aber nicht bedienbare Karten zum Antippen und Verschieben. n = Spalten eines Querstapels. */
+  _fillGrid(grid, cardsPath, selected, n) {
+    const span = (cfg) => (n ? "" : `span ${columnsOf(cfg)}`);
+    const cells = list(this._get(cardsPath)).map((cfg, i) => {
       const cell = h("div", `cell ${selected === i ? "sel" : ""}`);
-      cell.style.gridColumn = `span ${columnsOf(cfg)}`;
+      cell.style.gridColumn = span(cfg);
       cell.tabIndex = 0;
       cell.setAttribute("role", "button");
       cell.setAttribute("aria-label", `${cfg.name || cfg.heading || cfg.type} bearbeiten`);
-      const open = () => (selected === undefined ? this._go("part", { path: [...cardsPath, i] }) : this._replace("part", { path: [...cardsPath, i] }));
+      const open = () => this[selected === undefined ? "_go" : "_replace"]("part", { path: [...cardsPath, i] });
       cell.addEventListener("click", open);
       cell.addEventListener("keydown", (e) => e.key === "Enter" && open());
       return cell;
     });
     const plus = h("button", "plus", ico("mdi:plus"));
-    plus.append("Hinzufügen");
+    if (n) plus.style.gridColumn = "auto";
+    else plus.append("Hinzufügen");
+    plus.setAttribute("aria-label", "Hinzufügen");
     plus.addEventListener("click", () => this._go("addpart", { path: cardsPath }));
     grid.append(...cells, ...(selected === undefined ? [plus] : []));
     sortable(cells, this._reorder(cardsPath));
@@ -2769,20 +2919,49 @@ class TafelEditor extends HTMLElement {
         const mount = () => {
           const cfg = this._get([...cardsPath, i]);
           if (!cfg) return;
-          const card = helpers.createCardElement(cfg);
-          card.toggleAttribute("compact", columnsOf(cfg) <= 3);
+          const card = helpers.createCardElement(n ? stackConfig(this._get(cardsPath.slice(0, -1)), cfg) : cfg);
+          if (n) stackCard(card, n);
+          else card.toggleAttribute("compact", columnsOf(cfg) <= 3);
           card.setAttribute("inert", "");
           card.hass = this._hass;
           card.addEventListener("ll-rebuild", (e) => (e.stopPropagation(), mount()), { once: true });
-          cell.style.gridColumn = `span ${columnsOf(cfg)}`;
+          cell.style.gridColumn = span(cfg);
           cell.replaceChildren(card);
         };
         mount();
         this._live.push((hass) => cell.firstChild && (cell.firstChild.hass = hass));
-        if (selected === i) this._refresh.push(mount);
+        if (selected === i || n) this._refresh.push(mount);
       });
     });
-    return h("div", "", box, selected === undefined && cells.length ? txt("p", "hint", "Antippen zum Ändern, gedrückt halten zum Verschieben.") : null);
+    return cells;
+  }
+
+  /* --- Seiten: Querstapel --- */
+
+  _stackGrid(path, selected) {
+    const c = this._get(path);
+    const n = stackColumns(c);
+    const grid = h("div", "grid stack");
+    grid.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
+    this._fillGrid(grid, [...path, "cards"], selected, n);
+    return h("div", `design ${c.style === "glass" ? "glass" : ""}`, grid);
+  }
+
+  _page_stack({ path }) {
+    const c = this._get(path);
+    return {
+      title: path.length ? "Querstapel" : "Dein Querstapel",
+      content: [
+        this._stackGrid(path),
+        txt("p", "hint", list(c.cards).length ? "Antippen zum Ändern, gedrückt halten zum Verschieben." : "Tippe auf das Plus und wähle ein Gerät."),
+        txt("h3", "", "Nebeneinander"),
+        this._segment([2, 3, 4, 5].map((n) => [n, String(n)]), stackColumns(c), (n) => this._set([...path, "columns"], n)),
+        txt("h3", "", "Aussehen"),
+        this._segment([["glass", "Glas"], [undefined, "Farbig"]], c.style, (v) => this._set(path, restyle({ ...c, type: STACK }, v))),
+        ...this._sizePick("Größe der Buttons", path, "size"),
+        path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
   }
 
   _page_popuphead({ path }) {
@@ -2834,8 +3013,16 @@ class TafelEditor extends HTMLElement {
   _page_addpart({ path }) {
     const hass = this._hass;
     const glass = this._get([...path.slice(0, -1), "style"]) === "glass";
+    const inStack = path[path.length - 2] !== "popup";
     const append = (raw, page = "part") => {
       const card = glass && isOwnCard(raw) ? glassy(raw) : raw;
+      if (inStack) {
+        // Zurück zum Stapel, damit gleich der nächste Button folgen kann.
+        delete card.grid_options;
+        this._stack.pop();
+        this._set(path, [...list(this._get(path)), card]);
+        return;
+      }
       const n = list(this._get(path)).length;
       this._stack.pop();
       this._stack.push({ name: page, path: [...path, n] });
@@ -2851,20 +3038,34 @@ class TafelEditor extends HTMLElement {
         },
       });
     const switchable = (id) => defaultAction(id).action !== "none";
+    const other = this._row("mdi:view-dashboard-outline", "Andere Karte", "Alle Karten aus Home Assistant", () => this._go("picker", { add: (card) => (this._stack.pop(), append({ ...card })) }));
+    const gauge = this._row("mdi:gauge", "Rundanzeige", "Füllstand, Akku, Tinte …", device("Welcher Wert?", (id, st) => isNumeric(st), (id) => withWidth({ type: "custom:tafel-card", entity: id, name: entityName(hass, id), layout: "gauge", ...(glass ? {} : { color: BLUE }) }, 3)));
+    const blank = this._row("mdi:gesture-tap", "Leerer Button", "Ohne Gerät, zum Selbstbauen", () => append({ type: "custom:tafel-card", name: "Mein Button", icon: "mdi:star", color: BLUE }));
+    if (inStack)
+      return {
+        title: "Was möchtest du hinzufügen?",
+        content: [
+          this._row("mdi:gesture-tap-button", "Button", "Gerät wählen, Antippen schaltet direkt", device("Button für welches Gerät?", undefined, (id) => ({ ...suggestCard(hass, id, true), ...(switchable(id) ? {} : { tap_action: { action: "more-info" } }) }))),
+          gauge,
+          blank,
+          other,
+        ],
+      };
     return {
       title: "Was möchtest du hinzufügen?",
       content: [
         this._row("mdi:gesture-tap-button", "Button", "Mit Farben und Sub-Buttons", device("Button für welches Gerät?", undefined, (id) => withWidth(suggestCard(hass, id), 12))),
         this._row("mdi:brightness-6", "Lampe oder Regler", "Mit Schieberegler", device("Was möchtest du regeln?", (id, st) => !!sliderOf(st), (id) => ({ ...suggestCard(hass, id, true), slider: true, ...(domainOf(id) === "light" ? { secondary: "last_changed" } : {}) }))),
+        this._row("mdi:view-column", "Querstapel", "Mehrere Buttons nebeneinander", () => append({ type: STACK, columns: 4, cards: [] })),
         this._row("mdi:lightbulb", "Schalter", "Klein, Antippen schaltet direkt", device("Welches Gerät schalten?", switchable, (id) => withWidth(suggestCard(hass, id, true), 6))),
         this._row("mdi:thermometer", "Messwert", "Temperatur, Fenster, Strom …", device("Welcher Messwert?", (id) => ["sensor", "binary_sensor"].includes(domainOf(id)), (id) => withWidth(suggestCard(hass, id, true), 6))),
         this._row("mdi:cctv", "Kamera", "Livebild", device("Welche Kamera?", (id) => domainOf(id) === "camera", (id) => ({ type: "picture-entity", entity: id, camera_view: "live", show_name: false, show_state: false }))),
         this._row("mdi:chart-line", "Verlauf", "Die letzten 24 Stunden als Diagramm", device("Verlauf von welchem Gerät?", undefined, (id) => ({ type: "history-graph", entities: [{ entity: id }], hours_to_show: 24 }))),
-        this._row("mdi:gauge", "Rundanzeige", "Füllstand, Akku, Tinte …", device("Welcher Wert?", (id, st) => isNumeric(st), (id) => withWidth({ type: "custom:tafel-card", entity: id, name: entityName(hass, id), layout: "gauge", ...(glass ? {} : { color: BLUE }) }, 3))),
+gauge,
         this._row("mdi:format-title", "Trennzeile", "Überschrift, auf Wunsch mit Buttons", () => append({ type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" })),
         this._row("mdi:lightbulb-group", "Alle Lichter", "Liste, eingeschaltete oben", () => append({ type: "custom:tafel-lichter" })),
-        this._row("mdi:gesture-tap", "Leerer Button", "Ohne Gerät, zum Selbstbauen", () => append({ type: "custom:tafel-card", name: "Mein Button", icon: "mdi:star", color: BLUE })),
-        this._row("mdi:view-dashboard-outline", "Andere Karte", "Alle Karten aus Home Assistant", () => this._go("picker", { add: (card) => (this._stack.pop(), append(card)) })),
+        blank,
+        other,
       ],
     };
   }
@@ -2888,11 +3089,13 @@ class TafelEditor extends HTMLElement {
     const index = path[path.length - 1];
     const listPath = path.slice(0, -1);
     const c = this._get(path);
+    const inPopup = path[path.length - 3] === "popup";
     return [
-      txt("h3", "", "Breite im Pop-up"),
-      this._segment([[3, "Viertel"], [6, "Halb"], [12, "Ganz"]], columnsOf(c), (v) => this._set(path, withWidth(c, v))),
+      ...(inPopup
+        ? [txt("h3", "", "Breite im Pop-up"), this._segment([[3, "Viertel"], [6, "Halb"], [12, "Ganz"]], columnsOf(c), (v) => this._set(path, withWidth(c, v)))]
+        : []),
       ...this._move(listPath, index, this._get(listPath).length),
-      this._delete("Aus dem Pop-up entfernen", () => {
+      this._delete(inPopup ? "Aus dem Pop-up entfernen" : "Aus dem Querstapel entfernen", () => {
         this._stack.pop();
         this._set(path, undefined);
       }),
@@ -2903,6 +3106,7 @@ class TafelEditor extends HTMLElement {
     const c = this._get(path);
     if (!c) return { title: "", content: [] };
     if (c.type === "custom:tafel-card") return this._page_card({ path });
+    if (c.type === STACK) return this._page_stack({ path });
     const slot = h("div");
     loadCardEditors().then(() => {
       const el = document.createElement("hui-card-element-editor");
@@ -2922,7 +3126,9 @@ class TafelEditor extends HTMLElement {
     });
     return {
       title: "Karte anpassen",
-      content: [this._designer(path.slice(0, -3), path[path.length - 1]), ...this._widthAndPlace(path), txt("h3", "", "Inhalt"), slot],
+      content: [
+        path[path.length - 3] === "popup" ? this._designer(path.slice(0, -3), path[path.length - 1]) : this._stackGrid(path.slice(0, -2), path[path.length - 1]),
+        ...this._widthAndPlace(path), txt("h3", "", "Inhalt"), slot],
     };
   }
 
@@ -3021,12 +3227,53 @@ class TafelEditor extends HTMLElement {
           onEdit: (key, i) => (key === "plus" ? this._go("areas") : this._go("room", { path: ["rooms", i] })),
         }),
         txt("p", "hint", "Tippe auf einen Raum, um sein Pop-up zu gestalten. Gedrückt halten verschiebt ihn."),
+        this._row("mdi:swap-vertical", "Reihenfolge", "Räume sortieren", () => this._go("order")),
+        this._row("mdi:arrow-expand-vertical", "Größe", "Höhe und Beschriftung, auch nur fürs Handy", () => this._go("barsize")),
         this._row("mdi:palette", "Farben der Leiste", `${c.style === "glass" && !c.color ? "Glas" : colorName(c.color || BLUE)}, bei Licht an ${colorName(c.active_color || YELLOW)}`, () => this._go("barcolors")),
         txt("h3", "", "Aussehen"),
         this._segment([[undefined, "Farbig"], ["glass", "Glas"]], c.style, (v) => this._set([], setAt(setAt(c, ["style"], v), ["color"], v ? undefined : c.color))),
         c.style !== "glass" && txt("h3", "", "Durchsichtigkeit"),
         c.style !== "glass" && this._segment([[100, "Keine"], [88, "Wenig"], [74, "Mittel"], [50, "Stark"]], opacity, (v) => this._set(["opacity"], v)),
         this._more(BAR_SCHEMA, [], { opacity: 74, blur: 5, fixed: true }),
+      ],
+    };
+  }
+
+  _page_order() {
+    const rooms = this._config.rooms;
+    const swap = (i, by) => {
+      const next = [...rooms];
+      [next[i], next[i + by]] = [next[i + by], next[i]];
+      this._set(["rooms"], next);
+    };
+    const rows = rooms.map((r, i) => {
+      const arrow = (icon, label, by, off) => {
+        const b = h("button", "icon", ico(icon));
+        b.setAttribute("aria-label", `${r.name || "Raum"} ${label}`);
+        b.disabled = off;
+        b.addEventListener("click", () => swap(i, by));
+        return b;
+      };
+      return h("div", "order", ico(r.icon || "mdi:door"), txt("span", "", r.name || r.entity || "Raum"), arrow("mdi:arrow-up", "nach vorne", -1, i === 0),
+        arrow("mdi:arrow-down", "nach hinten", 1, i === rooms.length - 1), h("div", "grip", ico("mdi:drag")));
+    });
+    const box = h("div", "", ...rows);
+    sortable(rows, this._reorder(["rooms"]));
+    return { title: "Reihenfolge", content: [this._barPreview(), txt("p", "hint", "Pfeile antippen oder am Griff rechts ziehen. Oben in der Liste ist links in der Leiste."), box] };
+  }
+
+  _page_barsize() {
+    const c = this._config;
+    return {
+      title: "Größe",
+      content: [
+        this._barPreview(),
+        ...this._sizePick("Größe der Buttons", [], "size"),
+        txt("h3", "", "Auf dem Handy"),
+        this._segment([[undefined, "Gleich"], ["small", "Klein"], ["medium", "Mittel"], ["large", "Groß"]], c.size_mobile, (v) => this._set(["size_mobile"], v)),
+        txt("h3", "", "Beschriftung"),
+        this._segment([[undefined, "Immer"], ["desktop", "Nicht am Handy"], ["none", "Nur Symbole"]], c.labels, (v) => this._set(["labels"], v)),
+        txt("p", "hint", "Nur mit Symbolen passen auf dem Handy mehr Räume nebeneinander."),
       ],
     };
   }
@@ -3115,6 +3362,30 @@ class TafelRaumleisteEditor extends TafelEditor {
   }
 }
 
+class TafelQuerstapelEditor extends TafelEditor {
+  _home() {
+    return { name: "stack", path: [] };
+  }
+}
+
+/* ---------- Wischen ---------- */
+
+/**
+ * Wischen auf Raumleiste und Schieberegler soll nicht die Ansicht wechseln. Wisch-Erweiterungen hören schon
+ * auf dem Weg nach unten mit, deshalb wird die Berührung ganz oben angehalten. Scrollen und Tippen laufen über
+ * den Browser und Pointer-Ereignisse und bleiben erhalten. Im Editor bleibt alles, wie es ist.
+ */
+const keepsTouch = (e) =>
+  e.composedPath().some((el) => {
+    if (!(el instanceof Element) || !(el.matches(".bar") || el.matches(".slider"))) return false;
+    const host = el.getRootNode().host;
+    return !!host && /^tafel-(raumleiste|card)$/i.test(host.localName) && !host.editing;
+  });
+if (!customElements.get("tafel-card"))
+  ["touchstart", "touchmove", "touchend", "touchcancel"].forEach((t) =>
+    window.addEventListener(t, (e) => keepsTouch(e) && e.stopImmediatePropagation(), { capture: true, passive: true })
+  );
+
 /* ---------- Anmeldung ---------- */
 
 const define = (tag, cls) => customElements.get(tag) || customElements.define(tag, cls);
@@ -3122,6 +3393,8 @@ define("tafel-popup", TafelPopup);
 define("tafel-card", TafelCard);
 define("tafel-raumleiste", TafelRaumleiste);
 define("tafel-lichter", TafelLichter);
+define("tafel-querstapel", TafelQuerstapel);
+define("tafel-querstapel-editor", TafelQuerstapelEditor);
 define("tafel-card-editor", TafelCardEditor);
 define("tafel-raumleiste-editor", TafelRaumleisteEditor);
 
@@ -3129,6 +3402,7 @@ window.customCards = window.customCards || [];
 window.customCards.push(
   { type: "tafel-card", name: "Tafel Card", preview: true, description: "Karte im Stil einer Abfahrtstafel mit Farbregeln und Sub-Buttons" },
   { type: "tafel-raumleiste", name: "Tafel Raumleiste", preview: true, description: "Feste, durchsichtige Raumleiste am unteren Rand" },
+  { type: "tafel-querstapel", name: "Tafel Querstapel", preview: true, description: "Mehrere Buttons nebeneinander" },
   { type: "tafel-lichter", name: "Tafel Lichter", preview: true, description: "Alle Lichter, eingeschaltete oben" }
 );
 console.info(`%c TAFEL-CARD %c ${VERSION} `, `background:${BLUE};color:#fff;font-weight:700`, `background:${YELLOW};color:#15181c`);
