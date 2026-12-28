@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -1256,16 +1256,8 @@ class TafelLichter extends HTMLElement {
     return {};
   }
 
-  static getConfigForm() {
-    const labels = { area: "Nur dieser Raum (leer = ganzes Haus)", show_off: "Ausgeschaltete Lichter zeigen", style: "Aussehen" };
-    return {
-      schema: [
-        { name: "area", selector: { area: {} } },
-        { name: "show_off", default: true, selector: { boolean: {} } },
-        { name: "style", selector: { select: { mode: "dropdown", options: [{ value: "glass", label: "Glas" }, { value: "solid", label: "Farbig" }] } } },
-      ],
-      computeLabel: (x) => labels[x.name] || x.name,
-    };
+  static getConfigElement() {
+    return document.createElement("tafel-lichter-editor");
   }
 
   constructor() {
@@ -1853,7 +1845,7 @@ const LABELS = {
   sub_buttons: "Sub-Buttons", expand_buttons: "Buttons zum Aufklappen", sub_button_layout: "Platz der Sub-Buttons",
   tap_action: "Antippen", hold_action: "Lange drücken", rooms: "Räume", active_color: "Farbe bei Licht an",
   opacity: "Deckkraft", blur: "Unschärfe dahinter", fixed: "Fest am unteren Rand",
-  size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
+  area: "Nur dieser Raum (leer = ganzes Haus)", size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
 };
 const field = (label, selector) => ({ label, selector });
 const RULE_FIELDS = {
@@ -1927,6 +1919,34 @@ const BAR_SCHEMA = [
 
 /* ---------- Visueller Editor: geführte Oberfläche ---------- */
 
+/** Angaben, die Home Assistant außen an jeder Karte auswertet. Sie bleiben beim Umwandeln außen. */
+const OUTER = ["grid_options", "layout_options", "view_layout", "visibility"];
+const outerOptions = (c) => Object.fromEntries(OUTER.filter((k) => c[k] !== undefined).map((k) => [k, c[k]]));
+
+/** Kleine Bilder für die Auswahl: Titel, Erklärung, Zeichnung. */
+const mini = (icon, text, color, cls = "") => {
+  const dot = h("i", "", ico(icon));
+  if (color) Object.assign(dot.style, { background: color, color: textOn(color) });
+  return h("span", `mini ${cls}`, dot, text ? txt("em", "", text) : null);
+};
+const KINDS = {
+  button: ["Button", "Ein Gerät mit Sub-Buttons", () => [mini("mdi:robot-vacuum", "Staubsauger", "#2e7d32", "wide")]],
+  stack: ["Querstapel", "Mehrere Buttons nebeneinander", () => [mini("mdi:lightbulb", "Küche", YELLOW), mini("mdi:lightbulb-off", "Bad"), mini("mdi:lightbulb", "Flur", YELLOW)]],
+  bar: ["Raumleiste", "Fester Balken unten mit Pop-ups", () => [mini("mdi:fridge", "", "", "flat"), mini("mdi:sofa", "", "", "flat"), mini("mdi:bed", "", "", "flat"), mini("mdi:toilet", "", "", "flat")]],
+  lights: ["Lichterliste", "Alle Lichter, eingeschaltete oben", () => [h("span", "lines", ...[["Küche", YELLOW], ["Flur", "#e65100"], ["Bad", "#9aa4ab"]].map(([name, color]) => {
+    const line = txt("em", "", name);
+    line.style.setProperty("--c", color);
+    return line;
+  }))]],
+  gauge: ["Rundanzeige", "Füllstand, Akku, Tinte", () => {
+    const box = h("span", "mini");
+    box.innerHTML = `<svg viewBox="0 0 110 60" width="58"><path pathLength="100" d="M8 56 A47 47 0 0 1 102 56"/><path pathLength="100" stroke-dasharray="70 200" d="M8 56 A47 47 0 0 1 102 56"/></svg><em>70 %</em>`;
+    return [box];
+  }],
+  separator: ["Trennzeile", "Überschrift, auch mit Buttons", () => [h("span", "sep", ico("mdi:floor-lamp"), txt("em", "", "Lampen"), h("u"), mini("mdi:lightbulb"))]],
+  slider: ["Regler", "Lampe, Rollo, Lautstärke", () => [mini("mdi:lightbulb", "", YELLOW), h("span", "knob")]],
+};
+
 const PALETTE = [BLUE, "#2e7d32", YELLOW, "#e65100", RED, "#455a64", "#00796b", "#6a1b9a", "#ffffff"];
 const COLOR_NAMES = {
   [BLUE]: "Blau", "#2e7d32": "Grün", [YELLOW]: "Gelb", "#e65100": "Orange", [RED]: "Rot",
@@ -1993,6 +2013,24 @@ const EDITOR_STYLE = `
   .plus { grid-column: 1 / -1; min-height: 56px; border-radius: 14px; border: 2px dashed var(--primary-color); color: var(--primary-color);
     display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 500; }
   .drag { opacity: .5; }
+  .kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .kind { border: 1px solid var(--divider-color); border-radius: 18px; padding: 10px; min-width: 0; }
+  .kind:hover { border-color: var(--primary-color); }
+  .kind > b, .kind > span:last-child { display: block; padding: 0 2px; } .kind > b { font-weight: 500; font-size: 16px; margin-top: 8px; }
+  .kind > span:last-child { font-size: 13px; line-height: 1.3; color: var(--secondary-text-color); }
+  .pic { display: flex; align-items: center; justify-content: center; gap: 6px; height: 84px; padding: 8px; border-radius: 12px; overflow: hidden;
+    background: color-mix(in srgb, var(--primary-color) 14%, var(--card-background-color, #fff)); }
+  .pic em { font-style: normal; font-size: 11px; white-space: nowrap; }
+  .mini { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px; border-radius: 12px; background: var(--card-background-color, #fff); border: 1px solid var(--divider-color); }
+  .mini i { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--secondary-background-color); --mdc-icon-size: 17px; }
+  .mini.wide { flex-direction: row; gap: 8px; padding: 8px 12px; } .mini.wide em { font-size: 13px; } .mini.flat { padding: 3px; } .mini.flat i { background: none; }
+  .mini path { fill: none; stroke-width: 12; stroke: var(--divider-color); } .mini path + path { stroke: ${BLUE}; }
+  .lines { display: grid; gap: 4px; width: 100%; max-width: 170px; }
+  .lines em { display: flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--card-background-color, #fff); border: 1px solid var(--divider-color); }
+  .lines em::after { content: ""; margin-left: auto; width: 45%; height: 9px; border-radius: 5px; background: var(--c); }
+  .sep { display: flex; align-items: center; gap: 6px; width: 100%; --mdc-icon-size: 18px; } .sep em { font-size: 13px; font-weight: 500; }
+  .sep u { flex: 1; height: 3px; border-radius: 2px; background: var(--secondary-text-color); opacity: .4; }
+  .knob { width: 74px; height: 28px; border-radius: 14px; background: linear-gradient(90deg, ${YELLOW} 65%, color-mix(in srgb, ${YELLOW} 35%, transparent) 65%); }
   .order { display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 6px 4px 6px 10px; margin-bottom: 6px; border-radius: 14px; background: var(--secondary-background-color); user-select: none; -webkit-user-select: none; }
   .order span { flex: 1; min-width: 0; margin-left: 10px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
   .order .grip { width: 44px; height: 48px; display: grid; place-items: center; cursor: grab; touch-action: none; }
@@ -2168,12 +2206,12 @@ class TafelEditor extends HTMLElement {
     this._live = [];
     this._refresh = [];
     const page = this._stack[this._stack.length - 1] || this._home();
-    const { title, content } = this[`_page_${page.name}`](page);
+    const { title, content, back: leave } = this[`_page_${page.name}`](page);
     const head = h("div", "head");
-    if (this._stack.length) {
+    if (this._stack.length || leave) {
       const back = h("button", "icon", ico("mdi:arrow-left"));
       back.setAttribute("aria-label", "Zurück");
-      back.addEventListener("click", () => this._back());
+      back.addEventListener("click", () => (this._stack.length ? this._back() : leave()));
       head.append(back);
     }
     head.append(txt("h2", "", title));
@@ -2396,6 +2434,85 @@ class TafelEditor extends HTMLElement {
     };
   }
 
+  /* --- Seite: Was soll es werden? --- */
+
+  /** Auswahl mit kleinen Bildern. names = Schlüssel aus KINDS, pick bekommt den Schlüssel. */
+  _kinds(names, pick) {
+    return h(
+      "div",
+      "kinds",
+      ...names.map((key) => {
+        const [title, sub, art] = KINDS[key];
+        const pic = h("span", "pic");
+        pic.setAttribute("aria-hidden", "true");
+        pic.append(...art());
+        const el = h("button", "kind", pic, txt("b", "", title), txt("span", "", sub));
+        el.addEventListener("click", () => pick(key));
+        return el;
+      })
+    );
+  }
+
+  /** Andere Kartenart. Home Assistant tauscht danach selbst den Editor aus. */
+  _retype(config) {
+    this._stack = [];
+    this._config = config;
+    fire(this, "config-changed", { config });
+  }
+
+  /** Zurück zur Auswahl, solange in der Karte noch nichts steht. */
+  _toKinds() {
+    return () => this._retype({ ...outerOptions(this._config), type: "custom:tafel-card", ...FRESH_CARD });
+  }
+
+  _page_kind() {
+    const outer = outerOptions(this._config);
+    const device = (page) => {
+      const leave = (fn) => fn && ((id) => ((this._stack = []), fn(id)));
+      this._go("device", { ...page, pick: leave(page.pick), none: leave(page.none) });
+    };
+    return {
+      title: "Was möchtest du anlegen?",
+      content: [
+        this._kinds(["button", "stack", "bar", "lights", "gauge", "separator"], (key) => {
+          if (key === "button") return device(this._pickDevice([]));
+          if (key === "gauge")
+            return device({
+              title: "Welcher Wert?",
+              filter: (id, st) => isNumeric(st),
+              pick: (entity) => this._set([], { ...outer, type: "custom:tafel-card", entity, name: entityName(this._hass, entity), layout: "gauge", color: BLUE }),
+            });
+          if (key === "separator") return this._set([], { ...outer, type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" });
+          if (key === "stack") return this._retype({ ...outer, type: STACK, ...TafelQuerstapel.getStubConfig() });
+          if (key === "bar") return this._retype({ type: "custom:tafel-raumleiste", ...TafelRaumleiste.getStubConfig() });
+          return this._retype({ ...outer, type: "custom:tafel-lichter" });
+        }),
+      ],
+    };
+  }
+
+  _page_lights({ path }) {
+    const c = this._get(path);
+    const off = h("input");
+    off.type = "checkbox";
+    off.checked = c.show_off !== false;
+    off.addEventListener("change", () => this._set([...path, "show_off"], off.checked ? undefined : false));
+    const label = h("label", "check", off);
+    label.append("Ausgeschaltete Lichter zeigen");
+    return {
+      title: "Lichterliste",
+      back: !path.length && Object.keys(c).every((k) => k === "type" || OUTER.includes(k)) ? this._toKinds() : undefined,
+      content: [
+        txt("p", "hint", "Zeigt alle Lichter mit Regler, die eingeschalteten oben. Neue Lichter erscheinen von selbst."),
+        this._form([{ name: "area", selector: { area: {} } }], c, (v) => this._set(path, v, false)),
+        label,
+        txt("h3", "", "Aussehen"),
+        this._segment([[undefined, "Glas"], ["solid", "Farbig"]], c.style === "solid" ? "solid" : undefined, (v) => this._set([...path, "style"], v)),
+        path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
   /* --- Seiten: Button --- */
 
   _pickDevice(path) {
@@ -2411,7 +2528,7 @@ class TafelEditor extends HTMLElement {
 
   _page_card({ path }) {
     const c = this._get(path);
-    if (isFreshCard(c)) return this._page_device(this._pickDevice(path));
+    if (isFreshCard(c)) return path.length ? this._page_device(this._pickDevice(path)) : this._page_kind();
     const inPopup = path.length > 0;
     const preview = this._cardPreview(path, {
       plus: true,
@@ -2423,7 +2540,7 @@ class TafelEditor extends HTMLElement {
     });
     const rules = list(c.color_rules).length;
     return {
-      title: inPopup ? c.name || "Button" : "Dein Button",
+      title: inPopup ? c.name || "Button" : c.layout === "gauge" ? "Deine Rundanzeige" : c.layout === "separator" ? "Deine Trennzeile" : "Dein Button",
       content: [
         preview,
         txt("p", "hint", "Tippe auf den Button, einen Sub-Button oder das Plus. Gedrückt halten verschiebt Sub-Buttons."),
@@ -2434,6 +2551,16 @@ class TafelEditor extends HTMLElement {
         this._row("mdi:creation", "Aussehen", [c.style === "glass" ? "Glas" : "Farbig", { separator: "Trennzeile", gauge: "Rundanzeige" }[c.layout], c.slider && !c.layout && "mit Regler"].filter(Boolean).join(", "), () => this._go("look", { path })),
         this._row("mdi:window-maximize", "Pop-up", this._popupInfo(c.popup), () => this._go("popup", { path })),
         this._row("mdi:devices", "Gerät", c.entity ? entityName(this._hass, c.entity) : "Keins", () => this._go("change", { path })),
+        c.layout !== "separator" &&
+          (!inPopup || path[path.length - 3] === "popup") &&
+          this._row("mdi:view-column", "Weitere Buttons daneben", "Macht daraus einen Querstapel", () => {
+            // Ein Querstapel braucht Platz, die schmale Breite des Buttons fällt deshalb weg.
+            const { grid_options, layout_options, ...outer } = outerOptions(c);
+            const card = Object.fromEntries(Object.entries(c).filter(([k]) => !OUTER.includes(k)));
+            const stack = { ...outer, type: STACK, columns: list(c.sub_buttons).length ? 2 : 3, ...(c.style ? { style: c.style } : {}), cards: [{ type: "custom:tafel-card", ...card }] };
+            if (inPopup) this._set(path, withWidth(stack, 12));
+            else this._retype(stack);
+          }),
         inPopup && this._widthAndPlace(path),
         this._more(CARD_SCHEMA, path, { sub_button_layout: "inline" }),
       ],
@@ -2951,6 +3078,7 @@ class TafelEditor extends HTMLElement {
     const c = this._get(path);
     return {
       title: path.length ? "Querstapel" : "Dein Querstapel",
+      back: !path.length && !list(c.cards).length ? this._toKinds() : undefined,
       content: [
         this._stackGrid(path),
         txt("p", "hint", list(c.cards).length ? "Antippen zum Ändern, gedrückt halten zum Verschieben." : "Tippe auf das Plus und wähle ein Gerät."),
@@ -3039,34 +3167,31 @@ class TafelEditor extends HTMLElement {
       });
     const switchable = (id) => defaultAction(id).action !== "none";
     const other = this._row("mdi:view-dashboard-outline", "Andere Karte", "Alle Karten aus Home Assistant", () => this._go("picker", { add: (card) => (this._stack.pop(), append({ ...card })) }));
-    const gauge = this._row("mdi:gauge", "Rundanzeige", "Füllstand, Akku, Tinte …", device("Welcher Wert?", (id, st) => isNumeric(st), (id) => withWidth({ type: "custom:tafel-card", entity: id, name: entityName(hass, id), layout: "gauge", ...(glass ? {} : { color: BLUE }) }, 3)));
+    const add = {
+      button: device("Button für welches Gerät?", undefined, (id) =>
+        inStack ? { ...suggestCard(hass, id, true), ...(switchable(id) ? {} : { tap_action: { action: "more-info" } }) } : withWidth(suggestCard(hass, id), 12)
+      ),
+      stack: () => append({ type: STACK, columns: 4, cards: [] }),
+      lights: () => append({ type: "custom:tafel-lichter" }),
+      slider: device("Was möchtest du regeln?", (id, st) => !!sliderOf(st), (id) => ({ ...suggestCard(hass, id, true), slider: true, ...(domainOf(id) === "light" ? { secondary: "last_changed" } : {}) })),
+      gauge: device("Welcher Wert?", (id, st) => isNumeric(st), (id) => withWidth({ type: "custom:tafel-card", entity: id, name: entityName(hass, id), layout: "gauge", ...(glass ? {} : { color: BLUE }) }, 3)),
+      separator: () => append({ type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" }),
+    };
+    const pick = (key) => add[key]();
     const blank = this._row("mdi:gesture-tap", "Leerer Button", "Ohne Gerät, zum Selbstbauen", () => append({ type: "custom:tafel-card", name: "Mein Button", icon: "mdi:star", color: BLUE }));
-    if (inStack)
-      return {
-        title: "Was möchtest du hinzufügen?",
-        content: [
-          this._row("mdi:gesture-tap-button", "Button", "Gerät wählen, Antippen schaltet direkt", device("Button für welches Gerät?", undefined, (id) => ({ ...suggestCard(hass, id, true), ...(switchable(id) ? {} : { tap_action: { action: "more-info" } }) }))),
-          gauge,
-          blank,
-          other,
-        ],
-      };
     return {
       title: "Was möchtest du hinzufügen?",
-      content: [
-        this._row("mdi:gesture-tap-button", "Button", "Mit Farben und Sub-Buttons", device("Button für welches Gerät?", undefined, (id) => withWidth(suggestCard(hass, id), 12))),
-        this._row("mdi:brightness-6", "Lampe oder Regler", "Mit Schieberegler", device("Was möchtest du regeln?", (id, st) => !!sliderOf(st), (id) => ({ ...suggestCard(hass, id, true), slider: true, ...(domainOf(id) === "light" ? { secondary: "last_changed" } : {}) }))),
-        this._row("mdi:view-column", "Querstapel", "Mehrere Buttons nebeneinander", () => append({ type: STACK, columns: 4, cards: [] })),
-        this._row("mdi:lightbulb", "Schalter", "Klein, Antippen schaltet direkt", device("Welches Gerät schalten?", switchable, (id) => withWidth(suggestCard(hass, id, true), 6))),
-        this._row("mdi:thermometer", "Messwert", "Temperatur, Fenster, Strom …", device("Welcher Messwert?", (id) => ["sensor", "binary_sensor"].includes(domainOf(id)), (id) => withWidth(suggestCard(hass, id, true), 6))),
-        this._row("mdi:cctv", "Kamera", "Livebild", device("Welche Kamera?", (id) => domainOf(id) === "camera", (id) => ({ type: "picture-entity", entity: id, camera_view: "live", show_name: false, show_state: false }))),
-        this._row("mdi:chart-line", "Verlauf", "Die letzten 24 Stunden als Diagramm", device("Verlauf von welchem Gerät?", undefined, (id) => ({ type: "history-graph", entities: [{ entity: id }], hours_to_show: 24 }))),
-gauge,
-        this._row("mdi:format-title", "Trennzeile", "Überschrift, auf Wunsch mit Buttons", () => append({ type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" })),
-        this._row("mdi:lightbulb-group", "Alle Lichter", "Liste, eingeschaltete oben", () => append({ type: "custom:tafel-lichter" })),
-        blank,
-        other,
-      ],
+      content: inStack
+        ? [this._kinds(["button", "gauge"], pick), blank, other]
+        : [
+            this._kinds(["button", "stack", "slider", "gauge", "separator", "lights"], pick),
+            this._row("mdi:lightbulb", "Schalter", "Klein, Antippen schaltet direkt", device("Welches Gerät schalten?", switchable, (id) => withWidth(suggestCard(hass, id, true), 6))),
+            this._row("mdi:thermometer", "Messwert", "Temperatur, Fenster, Strom …", device("Welcher Messwert?", (id) => ["sensor", "binary_sensor"].includes(domainOf(id)), (id) => withWidth(suggestCard(hass, id, true), 6))),
+            this._row("mdi:cctv", "Kamera", "Livebild", device("Welche Kamera?", (id) => domainOf(id) === "camera", (id) => ({ type: "picture-entity", entity: id, camera_view: "live", show_name: false, show_state: false }))),
+            this._row("mdi:chart-line", "Verlauf", "Die letzten 24 Stunden als Diagramm", device("Verlauf von welchem Gerät?", undefined, (id) => ({ type: "history-graph", entities: [{ entity: id }], hours_to_show: 24 }))),
+            blank,
+            other,
+          ],
     };
   }
 
@@ -3107,6 +3232,7 @@ gauge,
     if (!c) return { title: "", content: [] };
     if (c.type === "custom:tafel-card") return this._page_card({ path });
     if (c.type === STACK) return this._page_stack({ path });
+    if (c.type === "custom:tafel-lichter") return this._page_lights({ path });
     const slot = h("div");
     loadCardEditors().then(() => {
       const el = document.createElement("hui-card-element-editor");
@@ -3180,6 +3306,7 @@ gauge,
     });
     return {
       title: "Welche Räume?",
+      back: first ? this._toKinds() : undefined,
       content: [
         ...areas.map((a) => {
           const on = this._picked.has(a.area_id);
@@ -3362,6 +3489,11 @@ class TafelRaumleisteEditor extends TafelEditor {
   }
 }
 
+class TafelLichterEditor extends TafelEditor {
+  _home() {
+    return { name: "lights", path: [] };
+  }
+}
 class TafelQuerstapelEditor extends TafelEditor {
   _home() {
     return { name: "stack", path: [] };
@@ -3395,14 +3527,26 @@ define("tafel-raumleiste", TafelRaumleiste);
 define("tafel-lichter", TafelLichter);
 define("tafel-querstapel", TafelQuerstapel);
 define("tafel-querstapel-editor", TafelQuerstapelEditor);
+define("tafel-lichter-editor", TafelLichterEditor);
 define("tafel-card-editor", TafelCardEditor);
 define("tafel-raumleiste-editor", TafelRaumleisteEditor);
 
 window.customCards = window.customCards || [];
-window.customCards.push(
-  { type: "tafel-card", name: "Tafel Card", preview: true, description: "Karte im Stil einer Abfahrtstafel mit Farbregeln und Sub-Buttons" },
-  { type: "tafel-raumleiste", name: "Tafel Raumleiste", preview: true, description: "Feste, durchsichtige Raumleiste am unteren Rand" },
-  { type: "tafel-querstapel", name: "Tafel Querstapel", preview: true, description: "Mehrere Buttons nebeneinander" },
-  { type: "tafel-lichter", name: "Tafel Lichter", preview: true, description: "Alle Lichter, eingeschaltete oben" }
-);
+// Home Assistant sucht den Namen im Fenstertitel mit find() in dieser Liste. Die Arten ohne eigenen Eintrag
+// bekommen ihn hier, sonst stünde dort nur „-Karte anpassen“. In der Auswahl selbst erscheinen sie nicht.
+const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter" };
+Object.defineProperty(window.customCards, "find", {
+  configurable: true,
+  writable: true,
+  value(test, self) {
+    return Array.prototype.find.call(this, test, self) || Object.entries(TITLES).map(([type, name]) => ({ type, name })).find((entry) => test.call(self, entry));
+  },
+});
+// Nur ein Eintrag in der Kartenauswahl. Was daraus wird, fragt der Editor.
+window.customCards.push({
+  type: "tafel-card",
+  name: "Tafel Card",
+  preview: true,
+  description: "Button, Querstapel, Raumleiste, Lichterliste, Rundanzeige oder Trennzeile",
+});
 console.info(`%c TAFEL-CARD %c ${VERSION} `, `background:${BLUE};color:#fff;font-weight:700`, `background:${YELLOW};color:#15181c`);

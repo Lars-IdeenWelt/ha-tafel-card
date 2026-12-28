@@ -16,7 +16,9 @@ Eine ganze Beispielansicht liegt in [`beispiele/dashboard.yaml`](beispiele/dashb
 
 ## Einrichten ohne YAML
 
-Im Dashboard *Karte hinzufügen* und nach „Tafel“ suchen.
+Im Dashboard *Karte hinzufügen*, nach „Tafel“ suchen und **Tafel Card** wählen. Dann aussuchen, was es werden soll:
+
+![Auswahl](bilder/editor-auswahl.png)
 
 **Button:** Gerät auswählen, Farben und Sub-Buttons werden passend vorgeschlagen. Danach antippen, was du ändern willst: den Button, einen Sub-Button oder das Plus.
 
@@ -25,6 +27,8 @@ Im Dashboard *Karte hinzufügen* und nach „Tafel“ suchen.
 **Raumleiste:** Räume ankreuzen (sie kommen aus den Bereichen in Home Assistant) oder von Hand anlegen. Ein Tipp auf den Raum öffnet sein Pop-up zum Gestalten: Teile hinzufügen, antippen zum Ändern, gedrückt halten zum Verschieben. Die Räume selbst sortierst du unter *Reihenfolge*.
 
 ![Editor für ein Pop-up](bilder/editor-popup.png)
+
+**Querstapel:** Mit dem Plus Buttons hinzufügen. Aus einem fertigen Button wird über *Weitere Buttons daneben* ein Querstapel.
 
 Seltene Einstellungen stehen unter *Mehr Optionen*. Alles Weitere hier ist nur für YAML nötig.
 
