@@ -146,10 +146,21 @@ sections:
             icon: mdi:sofa
             entity: input_boolean.wz
             tap_action: { action: navigate, navigation_path: "#wohnzimmer" }
+          # Fenster mit eigenen Karten, wächst aus dem Button heraus
           - name: Küche
             icon: mdi:fridge
             entity: input_boolean.kueche
-            tap_action: { action: navigate, navigation_path: "#kueche" }
+            popup:
+              cards:
+                - type: tile
+                  entity: input_boolean.kueche
+                  grid_options: { columns: 6 }
+                - type: tile
+                  entity: input_boolean.flur
+                  grid_options: { columns: 6 }
+                - type: custom:tafel-card
+                  entity: vacuum.staubsauger
+                  icon: mdi:robot-vacuum
           - name: MSZ
             icon: mdi:bed
             tap_action: { action: navigate, navigation_path: "#msz" }
@@ -159,7 +170,9 @@ sections:
           - name: Flur
             icon: mdi:floor-plan
             entity: input_boolean.flur
-            tap_action: { action: navigate, navigation_path: "#flur" }
+            # Fenster mit allen Geräten eines Bereichs
+            popup:
+              area: flur
           - name: Keller
             icon: mdi:garage
             tap_action: { action: navigate, navigation_path: "#keller" }

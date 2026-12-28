@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -102,7 +102,7 @@ function collectEntities(node, out = new Set()) {
   else if (node && typeof node === "object") {
     for (const [k, v] of Object.entries(node)) {
       if (k === "entity" && typeof v === "string") out.add(v);
-      else if (!k.endsWith("_action")) collectEntities(v, out);
+      else if (k !== "popup" && !k.endsWith("_action")) collectEntities(v, out);
     }
   }
   return out;
@@ -240,6 +240,259 @@ const STYLE = `
   @media (prefers-reduced-motion: reduce) { .blink, .ok { animation: none; } .blink { outline: 3px solid ${YELLOW}; } }
 `;
 
+/* ---------- Fenster (Pop-up) ---------- */
+
+const POPUP_STYLE = `
+  :host { position: fixed; inset: 0; z-index: 7; display: flex; align-items: center; justify-content: center; padding: 16px;
+    font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+  * { box-sizing: border-box; }
+  .back { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); }
+  .win { position: relative; width: 100%; max-height: 100%; display: flex; flex-direction: column; outline: none;
+    border-radius: var(--tafel-radius, 18px); background: var(--primary-background-color, #fafafa); color: var(--primary-text-color, #15181c);
+    box-shadow: 0 12px 48px rgba(0, 0, 0, .4); }
+  .head { display: flex; align-items: center; gap: 14px; padding: 12px 12px 12px 18px; flex: none; transition: background-color .35s, color .35s;
+    border-radius: var(--tafel-radius, 18px) var(--tafel-radius, 18px) 0 0; }
+  .head ha-icon { --mdc-icon-size: 30px; flex: none; }
+  .title { flex: 1; min-width: 0; margin: 0; font-size: 20px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .close { font: inherit; color: inherit; border: 0; cursor: pointer; width: 44px; height: 44px; border-radius: 13px; padding: 0;
+    background: color-mix(in srgb, currentColor 18%, transparent); }
+  .close ha-icon { --mdc-icon-size: 24px; display: block; }
+  .close:focus-visible { outline: 3px solid currentColor; outline-offset: -3px; }
+  .arrow { position: absolute; width: 20px; height: 20px; transform: rotate(45deg); border-radius: 3px; background: inherit; display: none; }
+  :host(.anchored) .back { background: rgba(0, 0, 0, .2); }
+  :host(.anchored) .win { position: fixed; }
+  :host(.anchored) .arrow { display: block; }
+  .body { position: relative; border-radius: 0 0 var(--tafel-radius, 18px) var(--tafel-radius, 18px); min-height: 0; padding: 16px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 10px;
+    grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: start; }
+  .body > * { min-width: 0; }
+  .empty { grid-column: 1 / -1; text-align: center; padding: 24px 8px; color: var(--secondary-text-color, #555); }
+`;
+
+const AREA_DOMAINS = ["light", "switch", "input_boolean", "cover", "climate", "fan", "media_player", "vacuum", "lock", "humidifier", "scene"];
+const AREA_CLASSES = {
+  sensor: ["temperature", "humidity", "carbon_dioxide", "power"],
+  binary_sensor: ["window", "door", "opening", "garage_door", "motion", "occupancy", "presence", "smoke", "moisture"],
+};
+
+/** Kachel-Karten für alle wichtigen Geräte eines Bereichs. */
+function areaCards(hass, area) {
+  const order = [...AREA_DOMAINS, "binary_sensor", "sensor"];
+  return Object.values(hass.entities || {})
+    .filter((e) => {
+      const st = hass.states[e.entity_id];
+      if (!st || e.hidden || e.entity_category) return false;
+      const device = e.device_id && hass.devices && hass.devices[e.device_id];
+      if ((e.area_id || (device && device.area_id)) !== area) return false;
+      const domain = e.entity_id.split(".")[0];
+      return AREA_DOMAINS.includes(domain) || (AREA_CLASSES[domain] || []).includes(st.attributes.device_class);
+    })
+    .map((e) => e.entity_id)
+    .sort((a, b) => order.indexOf(a.split(".")[0]) - order.indexOf(b.split(".")[0]) || a.localeCompare(b))
+    .map((entity) => ({ type: "tile", entity, grid_options: { columns: 6 } }));
+}
+
+let popupCount = 0;
+
+class TafelPopup extends HTMLElement {
+  /** opts: { config, position, source, title, icon, color } – color ist eine Funktion, damit der Kopf mitfärbt. */
+  static open(host, opts) {
+    const el = document.createElement("tafel-popup");
+    // Ein Button in einem Fenster öffnet darüber, sonst ersetzt das neue Fenster das alte.
+    const before = TafelPopup.current;
+    if (before && closestDeep(host, "tafel-popup") === before) el._parent = before;
+    else if (before) before.close(false);
+    el._host = host;
+    el._opts = opts;
+    el._cards = [];
+    el._build();
+    // Dort hängt Home Assistant auch seine eigenen Dialoge ein.
+    const root = document.querySelector("home-assistant");
+    ((root && root.shadowRoot) || document.body).appendChild(el);
+    TafelPopup.current = el;
+    el._opened();
+    return el;
+  }
+
+  _build() {
+    const { config, title, icon } = this._opts;
+    const ico = document.createElement("ha-icon");
+    setIcon(ico, config.icon || icon);
+    const x = document.createElement("ha-icon");
+    x.icon = "mdi:close";
+    const close = h("button", "close", x);
+    close.setAttribute("aria-label", "Schließen");
+    close.addEventListener("click", () => this.close());
+    const heading = h("h2", "title");
+    heading.textContent = config.title || title || "";
+    this._head = h("div", "head", ico, heading, close);
+    this._body = h("div", "body");
+    this._arrow = h("div", "arrow");
+    this._win = h("div", "win", this._arrow, this._head, this._body);
+    this._win.tabIndex = -1;
+    this._win.setAttribute("role", "dialog");
+    this._win.setAttribute("aria-modal", "true");
+    this._win.setAttribute("aria-label", heading.textContent || "Fenster");
+    this._back = h("div", "back");
+    this._back.addEventListener("click", (e) => this._outside(e));
+    const style = document.createElement("style");
+    style.textContent = POPUP_STYLE;
+    this.attachShadow({ mode: "open" }).append(style, this._back, this._win);
+    this._loadCards();
+    this.update();
+  }
+
+  async _loadCards() {
+    const hass = this._host._hass;
+    const { config } = this._opts;
+    const configs = [...(config.area ? areaCards(hass, config.area) : []), ...list(config.cards).filter(Boolean)];
+    if (!configs.length) {
+      const empty = h("div", "empty");
+      empty.textContent = config.area ? "In diesem Bereich wurden keine Geräte gefunden." : "Noch keine Karten in diesem Fenster.";
+      this._body.append(empty);
+      return;
+    }
+    const helpers = await window.loadCardHelpers();
+    if (this._closed) return;
+    const create = (cfg) => {
+      const card = helpers.createCardElement(cfg);
+      const cols = Number(cfg.grid_options && cfg.grid_options.columns);
+      card.style.gridColumn = `span ${cols ? Math.min(12, Math.max(1, cols)) : 12}`;
+      card.hass = this._host._hass;
+      // Nachgeladene Karten (z. B. aus HACS) bitten so um einen Neuaufbau.
+      card.addEventListener(
+        "ll-rebuild",
+        (ev) => {
+          ev.stopPropagation();
+          const i = this._cards.indexOf(card);
+          if (i < 0) return;
+          this._cards[i] = create(cfg);
+          card.replaceWith(this._cards[i]);
+        },
+        { once: true }
+      );
+      return card;
+    };
+    this._cards = configs.map(create);
+    this._body.append(...this._cards);
+  }
+
+  /** Fenster in die Mitte oder an den Button setzen. */
+  _place() {
+    const { config, source } = this._opts;
+    const wanted = config.position || this._opts.position || "center";
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const s = this._win.style;
+    const gap = 14;
+    const rect = source.getBoundingClientRect();
+    const above = rect.top > vh - rect.bottom;
+    const space = (above ? rect.top : vh - rect.bottom) - gap - 8;
+    // Auf dem Handy oder bei zu wenig Platz immer in die Mitte.
+    const anchored = wanted === "button" && vw >= 600 && space >= 240 && rect.width > 0;
+    this.classList.toggle("anchored", anchored);
+    const width = Math.min(Number(config.width) || (anchored ? 460 : 560), vw - 16);
+    if (!anchored) {
+      s.width = s.left = s.top = s.bottom = s.maxHeight = "";
+      s.maxWidth = `${width}px`;
+      return;
+    }
+    const mid = rect.left + rect.width / 2;
+    const left = Math.min(Math.max(8, rect.left), vw - width - 8);
+    s.maxWidth = "none";
+    s.width = `${width}px`;
+    s.left = `${left}px`;
+    s.maxHeight = `${space}px`;
+    s.bottom = above ? `${vh - rect.top + gap}px` : "auto";
+    s.top = above ? "auto" : `${rect.bottom + gap}px`;
+    const a = this._arrow.style;
+    a.left = `${Math.min(Math.max(18, mid - left - 10), width - 38)}px`;
+    a.top = above ? "auto" : "-8px";
+    a.bottom = above ? "-8px" : "auto";
+    a.backgroundColor = above ? "" : this._head.style.backgroundColor;
+  }
+
+  /** Tipp neben das Fenster: schließen, oder direkt zum angetippten Raum wechseln. */
+  _outside(e) {
+    this.style.display = "none";
+    let el = document.elementFromPoint(e.clientX, e.clientY);
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(e.clientX, e.clientY);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    this.style.display = "";
+    const button = el && closestDeep(el, ".bar .btn");
+    if (button && button !== this._opts.source) button.click();
+    this.close();
+  }
+
+  update() {
+    const color = this._opts.config.color || this._opts.color() || BLUE;
+    this._head.style.backgroundColor = cssColor(color);
+    this._head.style.color = textOn(color, this);
+    if (this.isConnected) this._place();
+    this._cards.forEach((c) => (c.hass = this._host._hass));
+  }
+
+  _opened() {
+    this._id = `tafel-${++popupCount}`;
+    // Eigener Verlaufseintrag, damit die Zurück-Taste das Fenster schließt.
+    const replace = !this._parent && history.state && history.state.tafelPopup;
+    history[replace ? "replaceState" : "pushState"]({ tafelPopup: this._id }, "");
+    this._onPop = () => {
+      if (!history.state || history.state.tafelPopup !== this._id) this.close(false);
+    };
+    this._onNav = () => this.close(false);
+    this._onKey = (e) => {
+      // Liegt ein Dialog von Home Assistant darüber, gehört die Taste ihm.
+      if (!history.state || history.state.tafelPopup !== this._id) return;
+      if (e.key === "Escape") this.close();
+    };
+    window.addEventListener("popstate", this._onPop);
+    window.addEventListener("location-changed", this._onNav);
+    window.addEventListener("keydown", this._onKey);
+    this._onMove = () => this._place();
+    window.addEventListener("resize", this._onMove);
+    window.addEventListener("scroll", this._onMove, { passive: true });
+    this._place();
+    this._win.focus({ preventScroll: true });
+    this._animate(false);
+  }
+
+  /** Das Fenster wächst aus dem Button heraus und schrumpft beim Schließen dorthin zurück. */
+  _animate(reverse) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return Promise.resolve();
+    const from = this._opts.source.getBoundingClientRect();
+    const to = this._win.getBoundingClientRect();
+    if (!from.width || !to.width) return Promise.resolve();
+    const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+    const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+    const small = `translate(${dx}px, ${dy}px) scale(${from.width / to.width}, ${from.height / to.height})`;
+    const opt = { duration: reverse ? 180 : 280, easing: "cubic-bezier(.2, .8, .2, 1)", direction: reverse ? "reverse" : "normal", fill: "both" };
+    this._back.animate([{ opacity: 0 }, { opacity: 1 }], opt);
+    const anim = this._win.animate([{ transform: small, opacity: 0.2 }, { transform: "none", opacity: 1 }], opt);
+    return anim.finished.then(() => {
+      if (!reverse) anim.cancel();
+    }, () => {});
+  }
+
+  async close(goBack = true) {
+    if (this._closed) return;
+    this._closed = true;
+    if (TafelPopup.current === this) TafelPopup.current = this._parent && !this._parent._closed ? this._parent : undefined;
+    window.removeEventListener("resize", this._onMove);
+    window.removeEventListener("scroll", this._onMove);
+    window.removeEventListener("popstate", this._onPop);
+    window.removeEventListener("location-changed", this._onNav);
+    window.removeEventListener("keydown", this._onKey);
+    if (goBack && history.state && history.state.tafelPopup === this._id) history.back();
+    this.style.pointerEvents = "none";
+    await this._animate(true);
+    this.remove();
+    if (TafelPopup.current === (this._parent && !this._parent._closed ? this._parent : undefined) && this._opts.source.isConnected) this._opts.source.focus({ preventScroll: true });
+  }
+}
+
 /* ---------- Button (Sub-Button und Raum) ---------- */
 
 class TafelButton {
@@ -278,6 +531,7 @@ class TafelButton {
     this.el.setAttribute("aria-label", name || c.entity || icon);
     this.el.classList.toggle("blink", !!rule.blink || !!this.asking);
     this.el.classList.toggle("off", !!c.entity && (!st || st.state === "unavailable"));
+    this.color = rule.color || c.color || this.opts.defaultColor;
     const s = this.el.style;
     if (color) {
       const css = cssColor(color);
@@ -297,7 +551,9 @@ class TafelButton {
     if (!hass) return;
     // Die Aktion wird beim Tippen frisch bestimmt, damit sie zum aktuellen Zustand passt.
     const rule = findRule(hass, this.config.color_rules, this.ruleEntity);
-    const action = rule.tap_action || this.config.tap_action || defaultAction(this.config.entity);
+    const action =
+      rule.tap_action || this.config.tap_action || (this.config.popup ? { action: "popup" } : defaultAction(this.config.entity));
+    if (action.action === "popup") return this.openPopup();
     if (action.action === "none") return;
     if ((action.confirmation || this.config.confirmation) && !this.asking) {
       this.ask(action);
@@ -336,8 +592,25 @@ class TafelButton {
     this.update();
   }
 
+  openPopup() {
+    const c = this.config;
+    if (this.host.preview) return;
+    const st = c.entity && this.host._hass.states[c.entity];
+    this.host._popup = TafelPopup.open(this.host, {
+      config: c.popup || {},
+      position: this.opts.popupPosition,
+      source: this.el,
+      title: c.name || (st && st.attributes.friendly_name),
+      icon: c.icon || (st && st.attributes.icon),
+      color: () => this.color || this.host._color,
+    });
+  }
+
   hold() {
-    const action = this.config.hold_action || { action: "more-info" };
+    // Hat das Antippen schon eine andere Aufgabe, öffnet langes Drücken das Fenster.
+    const busy = this.config.tap_action && this.config.tap_action.action !== "popup";
+    const action = this.config.hold_action || { action: this.config.popup && busy ? "popup" : "more-info" };
+    if (action.action === "popup") return this.openPopup();
     runAction(this.host, this.host._hass, action, this.ruleEntity).catch((e) => console.error("tafel-card:", e));
   }
 }
@@ -360,6 +633,7 @@ class TafelBase extends HTMLElement {
       old.formatEntityState !== hass.formatEntityState ||
       [...this._entities].some((e) => old.states[e] !== hass.states[e]);
     if (changed) this._update();
+    if (this._popup && !this._popup._closed) this._popup.update();
   }
 
   get hass() {
@@ -368,6 +642,11 @@ class TafelBase extends HTMLElement {
 
   connectedCallback() {
     if (this._config && this._hass) this._update();
+  }
+
+  disconnectedCallback() {
+    if (this._popup) this._popup.close();
+    this._popup = undefined;
   }
 }
 
@@ -465,12 +744,13 @@ class TafelCard extends TafelBase {
 
   _tapAction() {
     const c = this._config;
-    return c.tap_action || (list(c.expand_buttons).length ? { action: "expand" } : { action: "none" });
+    return c.tap_action || (c.popup ? { action: "popup" } : list(c.expand_buttons).length ? { action: "expand" } : { action: "none" });
   }
 
   _tap() {
     const action = this._tapAction();
     if (action.action === "expand") return this._toggleExpand();
+    if (action.action === "popup") return this._openPopup();
     if (action.confirmation && !this._asking) {
       this._asking = true;
       this._hint = action.confirmation.text || "Zum Bestätigen nochmal tippen";
@@ -499,8 +779,21 @@ class TafelCard extends TafelBase {
     this._update();
   }
 
+  _openPopup() {
+    if (this.preview) return;
+    this._popup = TafelPopup.open(this, {
+      config: this._config.popup || {},
+      source: this._card,
+      title: this._name.textContent,
+      icon: this._icon.icon,
+      color: () => this._color,
+    });
+  }
+
   _hold() {
-    const action = this._config.hold_action || { action: "more-info" };
+    const busy = this._config.tap_action && this._config.tap_action.action !== "popup";
+    const action = this._config.hold_action || { action: this._config.popup && busy ? "popup" : "more-info" };
+    if (action.action === "popup") return this._openPopup();
     runAction(this, this._hass, action, this._config.entity).catch((e) => console.error("tafel-card:", e));
   }
 
@@ -513,6 +806,7 @@ class TafelCard extends TafelBase {
     const offline = !!c.entity && (!st || st.state === "unavailable");
     const color = rule.color || (offline ? GREY : c.color || BLUE);
 
+    this._color = color;
     this._card.style.setProperty("--bg", cssColor(color));
     this._card.style.backgroundColor = cssColor(color);
     const fg = rule.text_color || c.text_color;
@@ -590,7 +884,7 @@ class TafelRaumleiste extends TafelBase {
       const cfg = { ...room };
       // Ohne eigene Regeln: Licht an = gelb
       if (cfg.entity && !cfg.color_rules) cfg.color_rules = [{ state: "on", color: config.active_color || YELLOW }];
-      return new TafelButton(this, cfg, { defaultColor: config.color || BLUE, opacity, alwaysLabel: true });
+      return new TafelButton(this, cfg, { defaultColor: config.color || BLUE, opacity, alwaysLabel: true, popupPosition: "button" });
     });
     this._bar = h("div", "bar", ...this._buttons.map((b) => b.el));
     this._bar.style.setProperty("--tafel-blur", `${Number(config.blur ?? 5)}px`);
@@ -631,6 +925,7 @@ class TafelRaumleiste extends TafelBase {
   }
 
   disconnectedCallback() {
+    super.disconnectedCallback();
     window.removeEventListener("resize", this._place);
     if (this._ro) this._ro.disconnect();
     this._releaseSpace();
@@ -643,11 +938,12 @@ class TafelRaumleiste extends TafelBase {
 
   _position() {
     if (!this._bar) return;
-    const fixed = !this._preview && this._config.fixed !== false;
+    // Außerhalb einer Ansicht (Kartenauswahl, Fenster) nie fest, sonst verdeckt sie dort die Bedienung.
+    const fixed = !!this._view && !this._preview && this._config.fixed !== false;
     this.classList.toggle("fixed", fixed);
     this._releaseSpace();
     this._bar.style.left = this._bar.style.right = "";
-    if (!fixed || !this._view) return;
+    if (!fixed) return;
     // An der Ansicht ausrichten, damit die Seitenleiste frei bleibt.
     const rect = this._view.getBoundingClientRect();
     if (rect.width) {
@@ -741,7 +1037,200 @@ const BAR_SCHEMA = [
   { name: "fixed", selector: { boolean: {} } },
 ];
 
+const POPUP_SCHEMA = [
+  { name: "area", selector: { area: {} } },
+  { type: "grid", name: "", schema: [{ name: "title", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }] },
+  {
+    name: "position",
+    selector: {
+      select: { mode: "dropdown", options: [{ value: "button", label: "Direkt am Button (Handy: Mitte)" }, { value: "center", label: "In der Mitte" }] },
+    },
+  },
+  { name: "width", selector: { number: { min: 280, max: 1600, step: 10, mode: "box", unit_of_measurement: "px" } } },
+  { name: "own_color", selector: { boolean: {} } },
+];
+const POPUP_LABELS = {
+  area: "Bereich (zeigt automatisch alle Geräte darin)", position: "Position", title: "Titel (leer = Name)", own_color: "Eigene Farbe für die Kopfzeile",
+  icon: "Icon", color: "Farbe der Kopfzeile", width: "Breite (leer = automatisch)",
+};
+const EDITOR_STYLE = `
+  .tafel-popups { margin-top: 24px; }
+  .tafel-popups h3 { margin: 0 0 4px; font-size: 16px; font-weight: 500; }
+  .tafel-popups p { margin: 0 0 12px; color: var(--secondary-text-color); }
+  .tafel-popups details { border: 1px solid var(--divider-color); border-radius: 12px; margin-bottom: 8px; }
+  .tafel-popups summary { padding: 14px 16px; cursor: pointer; font-weight: 500; }
+  .tafel-popups summary small { float: right; font-size: 13px; font-weight: 400; color: var(--secondary-text-color); }
+  .tafel-popups .inner { padding: 4px 16px 16px; }
+  .tafel-popups h4 { margin: 20px 0 8px; font-weight: 500; }
+  .tafel-popups button { font: inherit; font-weight: 500; border: 0; border-radius: 20px; padding: 10px 18px; cursor: pointer;
+    background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .tafel-popups button.del { margin-top: 16px; background: none; color: var(--error-color); border: 1px solid currentColor; }
+`;
+
+/** Der Stapel-Editor von Home Assistant bringt Kartenauswahl, Bearbeiten, Sortieren und Löschen mit. */
+async function createCardsEditor() {
+  const helpers = await window.loadCardHelpers();
+  helpers.createCardElement({ type: "vertical-stack", cards: [] });
+  await customElements.whenDefined("hui-vertical-stack-card");
+  return customElements.get("hui-vertical-stack-card").getConfigElement();
+}
+
 class TafelEditor extends HTMLElement {
+  set lovelace(lovelace) {
+    this._lovelace = lovelace;
+    (this._panels || []).forEach((p) => p.push());
+  }
+
+  get lovelace() {
+    return this._lovelace;
+  }
+
+  _commit(config) {
+    this._config = config;
+    fire(this, "config-changed", { config });
+  }
+
+  _targetAt(path) {
+    return path.length ? this._config[path[0]][path[1]] : this._config;
+  }
+
+  _setPopup(path, popup) {
+    const next = { ...this._targetAt(path) };
+    if (popup) {
+      // Ein bisheriger Sprung zu einem #Pop-up würde das neue Fenster sonst verdecken.
+      const tap = next.tap_action;
+      if (!next.popup && tap && tap.action === "navigate" && String(tap.navigation_path).startsWith("#")) delete next.tap_action;
+      next.popup = popup;
+    } else {
+      delete next.popup;
+    }
+    if (!path.length) return this._commit(next);
+    const items = [...this._config[path[0]]];
+    items[path[1]] = next;
+    this._commit({ ...this._config, [path[0]]: items });
+  }
+
+  _targets() {
+    return this.constructor.popupKeys.flatMap(([key, prefix]) => {
+      if (!key) return [{ path: [], label: prefix }];
+      return list(this._config[key]).map((b, i) => ({
+        path: [key, i],
+        label: `${prefix}: ${(b && (b.name || b.entity || b.icon)) || i + 1}`,
+      }));
+    });
+  }
+
+  _renderPopups() {
+    if (!this._popupBox) {
+      const style = document.createElement("style");
+      style.textContent = EDITOR_STYLE;
+      this._popupBox = h("div", "tafel-popups");
+      // Ereignisse der inneren Editoren dürfen den Kartendialog nicht erreichen.
+      ["config-changed", "GUImode-changed", "value-changed"].forEach((t) =>
+        this._popupBox.addEventListener(t, (e) => e.stopPropagation())
+      );
+      this.append(style, this._popupBox);
+      this._openPanels = new Set();
+    }
+    const targets = this._targets();
+    const sig = JSON.stringify(targets.map((t) => [t.path, t.label, !!(this._targetAt(t.path) || {}).popup]));
+    if (sig !== this._popupSig) {
+      this._popupSig = sig;
+      this._panels = targets.map((t) => this._panel(t));
+      const title = h("h3");
+      title.textContent = "Fenster";
+      const hint = h("p");
+      hint.textContent = "Öffnet sich beim Antippen. Ist dort schon eine Aktion eingestellt, öffnet langes Drücken das Fenster.";
+      this._popupBox.replaceChildren(title, hint, ...this._panels.map((p) => p.el));
+    }
+    this._panels.forEach((p) => p.push());
+  }
+
+  _panel({ path, label }) {
+    const key = path.join();
+    const has = !!this._targetAt(path).popup;
+    const state = document.createElement("small");
+    state.textContent = has ? "Fenster vorhanden" : "";
+    const summary = h("summary", "", state);
+    summary.append(label);
+    const inner = h("div", "inner");
+    const el = h("details", "", summary, inner);
+    const change = (popup) => this._setPopup(path, popup);
+    const current = () => this._targetAt(path).popup || {};
+    let form;
+    let cards;
+    let shown;
+
+    const push = () => {
+      if (form) {
+        form.hass = this._hass;
+        if (shown !== current()) {
+          const { cards: _c, ...rest } = current();
+          form.schema = rest.color ? [...POPUP_SCHEMA, { name: "color", selector: { color_rgb: {} } }] : POPUP_SCHEMA;
+          form.data = { own_color: !!rest.color, position: path[0] === "rooms" ? "button" : "center", ...this._toForm(rest) };
+        }
+      }
+      if (cards) {
+        cards.hass = this._hass;
+        cards.lovelace = this._lovelace;
+        if (shown !== current()) cards.setConfig({ type: "vertical-stack", cards: list(current().cards) });
+      }
+      if (form && cards) shown = current();
+    };
+
+    const fill = async () => {
+      if (inner.childElementCount) return;
+      if (!has) {
+        const add = h("button");
+        add.textContent = "Fenster anlegen";
+        add.addEventListener("click", () => change({ cards: [] }));
+        inner.append(add);
+        return;
+      }
+      form = document.createElement("ha-form");
+      form.computeLabel = (s) => POPUP_LABELS[s.name] || s.name;
+      form.addEventListener("value-changed", (ev) => {
+        const { own_color, ...next } = this._fromForm(ev.detail.value);
+        if (!own_color) delete next.color;
+        else if (!next.color) next.color = BLUE;
+        change({ ...next, cards: list(current().cards) });
+      });
+      const head = h("h4");
+      head.textContent = "Eigene Karten im Fenster";
+      const slot = h("div");
+      const del = h("button", "del");
+      del.textContent = "Fenster entfernen";
+      del.addEventListener("click", () => change(undefined));
+      inner.append(form, head, slot, del);
+      push();
+      const ed = await createCardsEditor();
+      ed.hass = this._hass;
+      ed.lovelace = this._lovelace;
+      ed.setConfig({ type: "vertical-stack", cards: list(current().cards) });
+      ed.addEventListener("config-changed", (ev) => {
+        ev.stopPropagation();
+        change({ ...current(), cards: ev.detail.config.cards });
+      });
+      slot.append(ed);
+      // Das Titelfeld des Stapels hat hier keine Wirkung, der Titel steht schon oben.
+      if (ed.updateComplete) await ed.updateComplete;
+      if (ed.shadowRoot) {
+        const hide = document.createElement("style");
+        hide.textContent = "ha-form { display: none; }";
+        ed.shadowRoot.append(hide);
+      }
+      cards = ed;
+      push();
+    };
+
+    el.addEventListener("toggle", () => {
+      this._openPanels[el.open ? "add" : "delete"](key);
+      if (el.open) fill();
+    });
+    if (this._openPanels.has(key)) el.open = true;
+    return { el, push };
+  }
+
   setConfig(config) {
     this._config = config;
     this._render();
@@ -753,7 +1242,9 @@ class TafelEditor extends HTMLElement {
   }
 
   // Der Farbwähler braucht [r, g, b], im YAML soll aber die ursprüngliche Schreibweise stehen.
+  // Aktionen und fremde Karten bleiben unberührt (dort heißt "color" etwas anderes).
   _toForm(node, key) {
+    if (key === "popup" || /_action$/.test(key || "")) return node;
     if (/(^|_)color$/.test(key || "") && typeof node === "string") {
       const rgb = parseColor(node, this);
       if (!rgb) return node;
@@ -767,6 +1258,7 @@ class TafelEditor extends HTMLElement {
   }
 
   _fromForm(node, key) {
+    if (key === "popup" || /_action$/.test(key || "")) return node;
     if (/(^|_)color$/.test(key || "") && isRgb(node)) return this._colors.get(node.join()) || toHex(node);
     if (Array.isArray(node)) return node.map((n) => this._fromForm(n));
     if (node && typeof node === "object")
@@ -787,8 +1279,7 @@ class TafelEditor extends HTMLElement {
       this._form.schema = this.constructor.schema;
       this._form.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
-        this._config = this._fromForm(ev.detail.value);
-        fire(this, "config-changed", { config: this._config });
+        this._commit(this._fromForm(ev.detail.value));
       });
       this.append(this._form);
     }
@@ -797,18 +1288,22 @@ class TafelEditor extends HTMLElement {
       this._shown = this._config;
       this._form.data = { ...this.constructor.defaults, ...this._toForm(this._config) };
     }
+    this._renderPopups();
   }
 }
 class TafelCardEditor extends TafelEditor {}
 TafelCardEditor.schema = CARD_SCHEMA;
 TafelCardEditor.defaults = {};
+TafelCardEditor.popupKeys = [["", "Karte"], ["sub_buttons", "Sub-Button"], ["expand_buttons", "Aufklapp-Button"]];
 class TafelRaumleisteEditor extends TafelEditor {}
 TafelRaumleisteEditor.schema = BAR_SCHEMA;
+TafelRaumleisteEditor.popupKeys = [["rooms", "Raum"]];
 TafelRaumleisteEditor.defaults = { opacity: 74, blur: 5, fixed: true };
 
 /* ---------- Anmeldung ---------- */
 
 const define = (tag, cls) => customElements.get(tag) || customElements.define(tag, cls);
+define("tafel-popup", TafelPopup);
 define("tafel-card", TafelCard);
 define("tafel-raumleiste", TafelRaumleiste);
 define("tafel-card-editor", TafelCardEditor);

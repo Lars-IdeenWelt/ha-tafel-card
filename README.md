@@ -1,6 +1,6 @@
 # Tafel Card
 
-Karten für Home Assistant im Stil einer Abfahrtstafel. Farben wechseln je nach Zustand, Sub-Buttons lösen Aktionen direkt aus, und eine durchsichtige Raumleiste bleibt fest am unteren Rand.
+Karten für Home Assistant im Stil einer Abfahrtstafel. Farben wechseln je nach Zustand, Sub-Buttons lösen Aktionen direkt aus, Fenster öffnen sich direkt aus dem Button, und eine durchsichtige Raumleiste bleibt fest am unteren Rand.
 
 ![Übersicht](bilder/uebersicht.png)
 
@@ -49,7 +49,8 @@ sub_buttons:
 | `sub_buttons` | Buttons, siehe unten |
 | `sub_button_layout` | `inline` (rechts, Standard) oder `row` (eigene Reihe) |
 | `expand_buttons` | Buttons, die erst beim Aufklappen erscheinen |
-| `tap_action` | Antippen der Karte. Standard: aufklappen, falls möglich, sonst nichts |
+| `popup` | Fenster zur Karte, siehe unten |
+| `tap_action` | Antippen der Karte. Standard: Fenster öffnen oder aufklappen, falls möglich, sonst nichts |
 | `hold_action` | Lange drücken. Standard: Details öffnen |
 
 `secondary`, `badge` und `value` nehmen `text` oder `entity`, dazu optional `attribute`, `prefix` und `suffix`.
@@ -78,12 +79,40 @@ Die erste passende Regel gilt. Mehrere Bedingungen in einer Regel müssen alle z
 | `color`, `color_rules` | Eigene Farben. Ohne eigene `entity` gilt die der Karte |
 | `show_state` | Zustand anzeigen |
 | `tap_action` | Aktion beim Antippen, wird sofort ausgeführt |
+| `popup` | Fenster zum Button, siehe unten |
 | `confirmation` | `true`: Erst beim zweiten Tippen wird ausgelöst |
 | `hold_action` | Lange drücken. Standard: Details öffnen |
 
 Ohne `tap_action` schaltet der Button seine `entity` direkt um (Licht, Schalter, Ventilator, Rollo …), drückt Taster und startet Skripte und Szenen. Für andere Geräte, z. B. Schlösser und Alarmanlagen, muss die Aktion angegeben werden.
 
-Aktionen: `perform-action`, `toggle`, `navigate`, `url`, `more-info`, `none`.
+Aktionen: `perform-action`, `toggle`, `popup`, `navigate`, `url`, `more-info`, `none`.
+
+## Fenster: `popup`
+
+![Fenster](bilder/fenster.png)
+
+Räume, Sub-Buttons und ganze Karten können ein Fenster öffnen, das aus dem Button herauswächst. Anlegen geht im visuellen Editor ganz unten unter *Fenster*.
+
+```yaml
+popup:
+  position: button
+  area: kueche
+  cards:
+    - type: tile
+      entity: light.kueche
+      grid_options:
+        columns: 6
+```
+
+| Option | Bedeutung |
+|---|---|
+| `position` | `button` (direkt am Button) oder `center` (Mitte). Standard: Raumleiste `button`, sonst `center`. Bei wenig Platz, z. B. auf dem Handy, immer Mitte |
+| `area` | ID eines Bereichs: zeigt dessen wichtigste Geräte automatisch |
+| `cards` | Eigene Karten, erscheinen nach denen des Bereichs. `grid_options.columns: 6` ist halbe Breite |
+| `title`, `icon`, `color` | Kopfzeile. Standard: wie der Button, auch die wechselnde Farbe |
+| `width` | Breite in Pixeln (Standard 460 am Button, 560 in der Mitte) |
+
+Antippen öffnet das Fenster. Hat der Button schon eine `tap_action`, öffnet es sich bei langem Drücken. Zum Schließen: X, daneben tippen, Zurück-Taste oder Esc.
 
 ## Raumleiste: `custom:tafel-raumleiste`
 
