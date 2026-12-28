@@ -1,0 +1,174 @@
+# Beispiel-Ansicht. Entitäten bitte durch deine eigenen ersetzen.
+title: Übersicht
+path: tafel
+type: sections
+max_columns: 2
+sections:
+  - type: grid
+    cards:
+      # Alarmanlage: grau / orange / rot blinkend, Unscharfschalten mit Nachfrage
+      - type: custom:tafel-card
+        entity: alarm_control_panel.alarmanlage
+        name: Alarmanlage
+        icon: mdi:shield-off
+        color: "#455a64"
+        color_rules:
+          - state: triggered
+            color: "#c62828"
+            icon: mdi:shield-alert
+            blink: true
+          - state: armed_away, armed_home, armed_night
+            color: "#e65100"
+            icon: mdi:shield-lock
+        sub_buttons:
+          - icon: mdi:shield-off
+            confirmation: true
+            tap_action:
+              action: perform-action
+              perform_action: alarm_control_panel.alarm_disarm
+              target:
+                entity_id: alarm_control_panel.alarmanlage
+            color_rules:
+              - state: disarmed
+                color: "#ffffff"
+          - icon: mdi:lock
+            tap_action:
+              action: perform-action
+              perform_action: alarm_control_panel.alarm_arm_away
+              target:
+                entity_id: alarm_control_panel.alarmanlage
+            color_rules:
+              - state_not: disarmed
+                color: "#ffffff"
+
+      # Staubsauger: Start wird beim Saugen zu Pause
+      - type: custom:tafel-card
+        entity: vacuum.staubsauger
+        name: Staubsauger
+        icon: mdi:robot-vacuum
+        color: "#0063b1"
+        color_rules:
+          - state: cleaning
+            color: "#2e7d32"
+          - state: error
+            color: "#c62828"
+            blink: true
+        badge:
+          entity: input_number.akku
+          color_rules:
+            - below: 20
+              color: "#ffffff"
+        sub_buttons:
+          - icon: mdi:play
+            tap_action:
+              action: perform-action
+              perform_action: vacuum.start
+              target:
+                entity_id: vacuum.staubsauger
+            color_rules:
+              - state: cleaning
+                color: "#ffd54f"
+                icon: mdi:pause
+                tap_action:
+                  action: perform-action
+                  perform_action: vacuum.pause
+                  target:
+                    entity_id: vacuum.staubsauger
+          - icon: mdi:home
+            tap_action:
+              action: perform-action
+              perform_action: vacuum.return_to_base
+              target:
+                entity_id: vacuum.staubsauger
+            color_rules:
+              - state: docked
+                color: "#ffd54f"
+
+  - type: grid
+    cards:
+      # Katzenklo: Buttons in eigener Reihe
+      - type: custom:tafel-card
+        entity: input_select.katze
+        name: Katzenklo Flur
+        icon: mdi:cat
+        color: "#0063b1"
+        color_rules:
+          - state: Besetzt
+            color: "#ffd54f"
+          - state: Reinigt
+            color: "#00796b"
+            text: Reinigung läuft
+        badge:
+          text: Streu mittel
+        sub_button_layout: row
+        sub_buttons:
+          - name: Reinigen
+            icon: mdi:creation
+            tap_action:
+              action: perform-action
+              perform_action: input_select.select_option
+              target:
+                entity_id: input_select.katze
+              data:
+                option: Reinigt
+            color_rules:
+              - state: Reinigt
+                color: "#ffd54f"
+                name: Reinigt …
+          - name: Streu nachgefüllt
+            icon: mdi:check
+            entity: input_button.streu
+
+      # Licht: Buttons zum Aufklappen, schalten direkt
+      - type: custom:tafel-card
+        name: Licht
+        icon: mdi:lightbulb-group
+        color: "#455a64"
+        expand_buttons:
+          - name: Küche
+            icon: mdi:lightbulb
+            entity: input_boolean.kueche
+            color_rules:
+              - state: "on"
+                color: "#ffd54f"
+          - name: Flur
+            icon: mdi:lightbulb
+            entity: input_boolean.flur
+            color_rules:
+              - state: "on"
+                color: "#ffd54f"
+
+      # Feste Raumleiste: einmal pro Ansicht, Position in der Ansicht ist egal
+      - type: custom:tafel-raumleiste
+        opacity: 74
+        rooms:
+          - name: WZ
+            icon: mdi:sofa
+            entity: input_boolean.wz
+            tap_action: { action: navigate, navigation_path: "#wohnzimmer" }
+          - name: Küche
+            icon: mdi:fridge
+            entity: input_boolean.kueche
+            tap_action: { action: navigate, navigation_path: "#kueche" }
+          - name: MSZ
+            icon: mdi:bed
+            tap_action: { action: navigate, navigation_path: "#msz" }
+          - name: WC
+            icon: mdi:toilet
+            tap_action: { action: navigate, navigation_path: "#wc" }
+          - name: Flur
+            icon: mdi:floor-plan
+            entity: input_boolean.flur
+            tap_action: { action: navigate, navigation_path: "#flur" }
+          - name: Keller
+            icon: mdi:garage
+            tap_action: { action: navigate, navigation_path: "#keller" }
+          - name: LSZ
+            icon: mdi:bed
+            tap_action: { action: navigate, navigation_path: "#lsz" }
+          - name: Bad
+            icon: mdi:bathtub
+            tap_action: { action: navigate, navigation_path: "#bad" }
+          - name: Arbeit
+            icon: mdi:briefcase
+            tap_action: { action: navigate, navigation_path: "#arbeit" }
