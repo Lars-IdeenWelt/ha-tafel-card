@@ -67,6 +67,12 @@ sub_buttons:
 | `tap_action` | Antippen der Karte. Standard: Fenster öffnen oder aufklappen, falls möglich, sonst nichts |
 | `hold_action` | Lange drücken. Standard: Details öffnen |
 
+| `style` | `glass`: durchscheinend, die Farbe steckt dann in Symbol und Regler. Ohne Angabe farbig |
+| `layout` | `separator` (Trennzeile, auf Wunsch mit Sub-Buttons) oder `gauge` (Rundanzeige, dazu `min` und `max`) |
+| `slider` | `true`: Regler für Helligkeit, Rollo-Position, Lautstärke, Lüfter oder Zahlen |
+
+`secondary: last_changed` zeigt, seit wann der Zustand gilt, z. B. „Vor 5 Minuten“.
+
 `secondary`, `badge` und `value` nehmen `text` oder `entity`, dazu optional `attribute`, `prefix` und `suffix`.
 
 ### Farbregeln
@@ -127,9 +133,15 @@ popup:
 | `area` | ID eines Bereichs: zeigt dessen wichtigste Geräte automatisch |
 | `cards` | Eigene Karten, erscheinen nach denen des Bereichs. `grid_options.columns: 6` ist halbe Breite |
 | `title`, `icon`, `color` | Kopfzeile. Standard: wie der Button, auch die wechselnde Farbe |
-| `width` | Breite in Pixeln (Standard 460 am Button, 560 in der Mitte) |
+| `style` | `glass`: durchscheinendes Fenster. Im Editor ist das die Vorgabe |
+| `sub_buttons` | Kleine Felder in der Kopfzeile, z. B. Temperatur mit `show_state: true` |
+| `width` | Breite in Pixeln (Standard 560, farbig am Button 460) |
 
 Antippen öffnet das Fenster. Hat der Button schon eine `tap_action`, öffnet es sich bei langem Drücken. Zum Schließen: X, daneben tippen, Zurück-Taste oder Esc.
+
+## Lichterliste: `custom:tafel-lichter`
+
+Alle Lichter mit Regler, die eingeschalteten oben. `area` beschränkt auf einen Bereich, `show_off: false` blendet ausgeschaltete aus, `style: solid` zeigt farbige Karten.
 
 ## Raumleiste: `custom:tafel-raumleiste`
 
@@ -151,6 +163,7 @@ rooms:
 |---|---|
 | `rooms` | Räume, gleiche Optionen wie Sub-Buttons |
 | `color`, `active_color` | Grundfarbe und Farbe, wenn die `entity` an ist |
+| `style` | `glass`: durchscheinende Buttons mit Rahmen, ohne Angabe farbig |
 | `opacity` | Deckkraft in Prozent, 10 bis 100 (Standard 74) |
 | `blur` | Unschärfe dahinter in Pixeln (Standard 5) |
 | `fixed` | `false`: Leiste scrollt mit |
