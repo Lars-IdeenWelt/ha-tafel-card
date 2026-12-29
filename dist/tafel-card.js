@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -73,12 +73,15 @@ const CONTACT_CLASSES = ["window", "door", "opening", "garage_door"];
 const LIGHTS = "custom:tafel-lichter";
 const WINDOWS = "custom:tafel-fenster";
 const HEATING = "custom:tafel-heizung";
+const PERSON = "custom:tafel-person";
 const ORANGE = "#e65100";
+const GREEN = "#2e7d32";
 /** Was sich zählen lässt. text steht unter dem Namen, say liest ein Vorleseprogramm vor. */
 const COUNTS = {
   lights: { type: LIGHTS, color: YELLOW, label: "Lichter, die an sind", text: (n) => (n ? `${n} an` : "Alle aus"), say: (n) => `${n} ${n === 1 ? "Licht" : "Lichter"} an` },
   windows: { type: WINDOWS, color: BLUE, label: "Offene Fenster und Türen", text: (n) => (n ? `${n} offen` : "Alles zu"), say: (n) => `${n} offen` },
   heating: { type: HEATING, color: ORANGE, label: "Räume, die gerade heizen", text: (n) => (n ? `${n} ${n === 1 ? "heizt" : "heizen"}` : "Keine heizt"), say: (n) => `${n} ${n === 1 ? "Heizung heizt" : "Heizungen heizen"}` },
+  persons: { type: PERSON, color: GREEN, label: "Personen, die zu Hause sind", text: (n) => (n ? `${n} zu Hause` : "Niemand zu Hause"), say: (n) => `${n} zu Hause` },
 };
 const isContact = (st) => !!st && st.entity_id.startsWith("binary_sensor.") && CONTACT_CLASSES.includes(st.attributes.device_class);
 
@@ -90,16 +93,16 @@ function areaOf(hass, id) {
 /** Alle passenden Geräte: kind = lights, windows oder heating. cfg = { area, include, exclude }. */
 function membersOf(hass, kind, cfg = {}) {
   const reg = hass.entities || {};
-  const prefix = { lights: "light.", windows: "binary_sensor.", heating: "climate." }[kind];
+  const prefix = { lights: "light.", windows: "binary_sensor.", heating: "climate.", persons: "person." }[kind];
   let ids = Object.keys(hass.states).filter((id) => id.startsWith(prefix) && !(reg[id] || {}).hidden);
   if (kind === "windows") ids = ids.filter((id) => isContact(hass.states[id]));
   // Mit der Integration Raumheizung zählen deren Räume, nicht die einzelnen Thermostate darin.
   if (kind === "heating" && ids.some((id) => (reg[id] || {}).platform === "raumheizung")) ids = ids.filter((id) => (reg[id] || {}).platform === "raumheizung");
-  if (cfg.area) ids = ids.filter((id) => areaOf(hass, id) === cfg.area);
+  if (cfg.area && kind !== "persons") ids = ids.filter((id) => areaOf(hass, id) === cfg.area);
   ids.push(...list(cfg.include).filter((id) => hass.states[id] && !ids.includes(id)));
   return ids.filter((id) => !list(cfg.exclude).includes(id));
 }
-const isActive = (kind, st) => (kind === "heating" ? st.attributes.hvac_action === "heating" : st.state === "on");
+const isActive = (kind, st) => (kind === "heating" ? st.attributes.hvac_action === "heating" : st.state === (kind === "persons" ? "home" : "on"));
 
 /** Listen in einem Pop-up, auch in Stapeln. */
 function listsIn(node, out = []) {
@@ -111,14 +114,14 @@ function listsIn(node, out = []) {
   return out;
 }
 
-/** Ohne Angabe wird gezählt, was als Liste im Pop-up steht. Eine einzelne Heizung ist keine Liste. */
-const autoCounts = (node) => [...new Set(listsIn(node && node.popup).filter((x) => !x.cfg.entity).map((x) => x.kind))];
+/** Ohne Angabe wird gezählt, was als Liste im Pop-up steht. Eine einzelne Heizung ist keine Liste, Tiere sind keine Personen. */
+const autoCounts = (node) => [...new Set(listsIn(node && node.popup).filter((x) => (x.kind === "persons" ? domainOf(x.cfg.entity) === "person" : !x.cfg.entity)).map((x) => x.kind))];
 const countKinds = (node) => (node.count === false ? [] : node.count ? list(node.count).filter((k) => COUNTS[k]) : autoCounts(node));
 const countArea = (node) => node.count_area || (list(node.color_rules).find((x) => x && x.area) || {}).area || (node.popup && node.popup.area);
 
 function countSpecs(node) {
   return countKinds(node).map((kind) => {
-    const found = listsIn(node.popup).filter((x) => x.kind === kind).map((x) => x.cfg);
+    const found = listsIn(node.popup).filter((x) => x.kind === kind && (kind !== "persons" || domainOf(x.cfg.entity) === "person")).map((x) => x.cfg);
     return { kind, sources: found.length ? found : [{ area: countArea(node) }] };
   });
 }
@@ -510,7 +513,8 @@ const POPUP_STYLE = `
   .head { display: flex; align-items: center; gap: 14px; padding: 12px 12px 12px 18px; flex: none; transition: background-color .35s, color .35s;
     border-radius: var(--tafel-radius, 18px) var(--tafel-radius, 18px) 0 0; }
   .head ha-icon { --mdc-icon-size: 30px; flex: none; }
-  .title { flex: 1; min-width: 0; margin: 0; font-size: 20px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .names { flex: 1; min-width: 0; } .state { display: block; font-size: 15px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title { margin: 0; font-size: 20px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .close { font: inherit; color: inherit; border: 0; cursor: pointer; width: 44px; height: 44px; border-radius: 13px; padding: 0;
     background: color-mix(in srgb, currentColor 18%, transparent); }
   .close ha-icon { --mdc-icon-size: 24px; display: block; }
@@ -525,6 +529,7 @@ const POPUP_STYLE = `
   .extra { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: 0 1 auto; }
   .extra:empty { display: none; }
   .extra .btn { height: 38px; padding: 0 9px; gap: 4px; font-size: 14px; } .extra .btn ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; display: block; }
+  .body > tafel-standort { grid-column: 1 / -1 !important; }
   @media (max-width: 500px) { .head { flex-wrap: wrap; } .extra { order: 1; flex: 1 1 100%; justify-content: flex-start; } }
   :host([glass]) .back { background: rgba(0, 0, 0, .25); }
   :host([glass]) .win { border-radius: 30px; background: color-mix(in srgb, var(--card-background-color, #fff) 58%, transparent);
@@ -626,7 +631,8 @@ class TafelPopup extends HTMLElement {
     heading.textContent = config.title || title || "";
     // Kleine Felder in der Kopfzeile, z. B. Temperatur und Luftfeuchte
     this._buttons = list(config.sub_buttons).filter(Boolean).map((cfg) => new TafelButton(this, cfg, { opacity: 100 }));
-    this._head = h("div", "head", ico, heading, h("div", "extra", ...this._buttons.map((b) => b.el)), close);
+    this._state = h("span", "state");
+    this._head = h("div", "head", ico, h("div", "names", heading, this._state), h("div", "extra", ...this._buttons.map((b) => b.el)), close);
     this.toggleAttribute("glass", config.style === "glass");
     this._body = h("div", "body");
     this._arrow = h("div", "arrow");
@@ -724,6 +730,7 @@ class TafelPopup extends HTMLElement {
     const plain = this._opts.config.style === "glass" && !this._opts.config.color;
     this._head.style.backgroundColor = plain ? "color-mix(in srgb, var(--card-background-color, #fff) 45%, transparent)" : cssColor(color);
     this._head.style.color = plain ? "inherit" : textOn(color, this);
+    setText(this._state, this._opts.sub ? this._opts.sub() : "");
     this._buttons.forEach((b) => b.update());
     if (this._popup && !this._popup._closed) this._popup.update();
     if (this.isConnected) this._place();
@@ -1014,11 +1021,12 @@ function sinceText(hass, st) {
 }
 
 /** „Offen seit 12 Minuten“ */
-function stateSinceText(hass, st) {
+const stateSinceText = (hass, st) => sinceWords(st, resolveText(hass, { entity: st.entity_id }));
+function sinceWords(st, state) {
   const sec = Math.max(0, (Date.now() - new Date(st.last_changed).getTime()) / 1000);
   const [one, many, size] = [["Tag", "Tagen", 86400], ["Stunde", "Stunden", 3600], ["Minute", "Minuten", 60]].find(([, , n]) => sec >= n) || [];
   const n = Math.floor(sec / size);
-  return `${resolveText(hass, { entity: st.entity_id })}${size ? ` seit ${n} ${n === 1 ? one : many}` : ", gerade eben"}`;
+  return `${state}${size ? ` seit ${n} ${n === 1 ? one : many}` : ", gerade eben"}`;
 }
 
 /** Startwert aus der Kartenauswahl. Solange er unverändert ist, fragt der Editor nach dem Gerät. */
@@ -1817,6 +1825,550 @@ class TafelHeizung extends HTMLElement {
   }
 }
 
+/* ---------- Personen, Tiere und Gegenstände ---------- */
+
+const WHO = {
+  person: { label: "Person", icon: "mdi:account", icons: ["mdi:face-man", "mdi:face-woman", "mdi:account", "mdi:human-child", "mdi:baby-face-outline", "mdi:human-cane"] },
+  pet: { label: "Tier", icon: "mdi:paw", icons: ["mdi:paw", "mdi:cat", "mdi:dog-side", "mdi:horse", "mdi:rabbit"] },
+  thing: { label: "Gegenstand", icon: "mdi:map-marker", icons: ["mdi:car", "mdi:bicycle", "mdi:motorbike", "mdi:key-variant", "mdi:bag-suitcase", "mdi:trailer"] },
+};
+const whoOf = (c) => WHO[c.kind] || WHO[!c.entity || domainOf(c.entity) === "person" ? "person" : "thing"];
+const NOTE_COLORS = { yellow: "#fff4a3", pink: "#ffc8dd", blue: "#bde0fe", green: "#c7f2c4", orange: "#ffd6a5", purple: "#dcc6ff" };
+const NOTE_COLOR_NAMES = { yellow: "Gelb", pink: "Rosa", blue: "Blau", green: "Grün", orange: "Orange", purple: "Lila" };
+const NOTE_TEMPLATES = [
+  { text: "Bin auf Arbeit", icon: "mdi:briefcase-outline" },
+  { text: "Bin beim Arzt", icon: "mdi:doctor" },
+  { text: "Bin einkaufen", icon: "mdi:cart-outline" },
+  { text: "Bin unterwegs", icon: "mdi:car-outline" },
+];
+
+const hasPlace = (st) => !!st && typeof st.attributes.latitude === "number" && typeof st.attributes.longitude === "number";
+const placeOf = (st) => [st.attributes.latitude, st.attributes.longitude];
+
+function placeText(hass, st) {
+  if (!st) return "Nicht gefunden";
+  if (st.state === "home") return "Zuhause";
+  if (st.state === "not_home") return "Unterwegs";
+  return OFFLINE.includes(st.state) ? "Unbekannt" : resolveText(hass, { entity: st.entity_id }) || st.state;
+}
+const placeColor = (c, st) => (!st || OFFLINE.includes(st.state) ? GREY : st.state === "home" ? c.home_color || GREEN : c.away_color || BLUE);
+const placeIcon = (st) => (!st || OFFLINE.includes(st.state) ? "mdi:map-marker-question" : st.state === "home" ? "mdi:home" : "mdi:map-marker");
+
+/** Luftlinie zwischen zwei Punkten in Metern. */
+function metersBetween([lat1, lon1], [lat2, lon2]) {
+  const rad = Math.PI / 180;
+  const a = Math.sin(((lat2 - lat1) * rad) / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lon2 - lon1) * rad) / 2) ** 2;
+  return 12742000 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+function distanceText(m) {
+  if (m < 995) return `${Math.max(10, Math.round(m / 10) * 10)} m`;
+  return `${(m / 1000).toLocaleString("de-DE", m < 99950 ? { minimumFractionDigits: 1, maximumFractionDigits: 1 } : { maximumFractionDigits: 0 })} km`;
+}
+const homePlace = (hass) => {
+  const zone = hass.states["zone.home"];
+  if (hasPlace(zone)) return placeOf(zone);
+  return hass.config && typeof hass.config.latitude === "number" ? [hass.config.latitude, hass.config.longitude] : undefined;
+};
+
+/** Geräte einer Person: selbst ausgewählt, sonst die in Home Assistant hinterlegten. */
+const devicesOf = (hass, c) => {
+  if (c.devices) return list(c.devices);
+  const st = hass.states[c.entity];
+  return domainOf(c.entity) === "person" ? list(st && st.attributes.device_trackers) : c.entity ? [c.entity] : [];
+};
+/** Andere Entitäten desselben Geräts, z. B. Akku und Adresse vom Handy. */
+function siblings(hass, id) {
+  const reg = hass.entities || {};
+  const device = (reg[id] || {}).device_id;
+  return device ? Object.keys(reg).filter((x) => reg[x].device_id === device && hass.states[x]) : [];
+}
+function batteryOf(hass, id) {
+  const st = hass.states[id];
+  const own = st && (st.attributes.battery_level ?? st.attributes.battery);
+  if (typeof own === "number") return Math.round(own);
+  const hit = siblings(hass, id).find((x) => x.startsWith("sensor.") && hass.states[x].attributes.device_class === "battery" && isNumeric(hass.states[x]));
+  return hit ? Math.round(Number(hass.states[hit].state)) : undefined;
+}
+/** Adresse aus der Home-Assistant-App. Der Sensor heißt je nach Sprache anders, seine Attribute nicht. */
+function addressOf(hass, c) {
+  if (c.address === false) return "";
+  const known = (st) => {
+    const keys = Object.keys(st.attributes).map((k) => k.toLowerCase().replace(/ /g, "_"));
+    return keys.includes("locality") && (keys.includes("postal_code") || keys.includes("thoroughfare"));
+  };
+  const id = c.address || devicesOf(hass, c).flatMap((d) => siblings(hass, d)).find((x) => x.startsWith("sensor.") && known(hass.states[x]));
+  const st = id && hass.states[id];
+  return st && !OFFLINE.includes(st.state) ? st.state.split(/\s*\n\s*/).filter(Boolean).join(", ") : "";
+}
+
+/** Zähler der Person aus der Integration Notizboard. Notizen gibt es dort nur für Personen. */
+function noteSensor(hass, c) {
+  if (c.notes === false || domainOf(c.entity) !== "person" || !(hass.services && hass.services.notizboard)) return undefined;
+  const reg = hass.entities || {};
+  return Object.keys(hass.states).find((id) => id.startsWith("sensor.") && (reg[id] || {}).platform === "notizboard" && hass.states[id].attributes.person === c.entity);
+}
+const notesOf = (hass, id) => list(id && hass.states[id] && hass.states[id].attributes.notes);
+/** Dieselbe Regel wie im Notizboard: wer geschrieben hat, die Person selbst und Admins. */
+function mayDelete(hass, note) {
+  const user = hass.user;
+  if (!user || user.is_admin || !note.user_id || note.user_id === user.id) return true;
+  const st = hass.states[note.person];
+  return !!st && st.attributes.user_id === user.id;
+}
+
+const PERSON_STYLE = `
+  .card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(9px * var(--s, 1)); }
+  .card, :host([glass]) .card { padding: calc(11px * var(--s, 1)) 12px; }
+  .top { gap: 6px; } .main { width: 100%; gap: 11px; } .face { width: calc(46px * var(--s, 1)); height: calc(46px * var(--s, 1)); border-radius: 50%; object-fit: cover; flex: none; }
+  .note { position: relative; flex: none; width: clamp(40px, calc(42px * var(--s, 1)), 46px); height: clamp(40px, calc(42px * var(--s, 1)), 46px); padding: 0; border-radius: 50%; display: grid; place-items: center; --mdc-icon-size: calc(25px * var(--s, 1)); }
+  .note b { position: absolute; top: -2px; right: -3px; min-width: 21px; height: 21px; padding: 0 5px; border-radius: 11px; display: grid; place-items: center; font-size: 13px; font-weight: 700; line-height: 1;
+    background: ${RED}; color: #fff; box-shadow: 0 0 0 2px var(--card-background-color, #fff); }
+  .pill { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: calc(42px * var(--s, 1)); padding: 4px 8px; border-radius: calc(16px * var(--s, 1)); font-size: calc(15.5px * var(--s, 1));
+    font-weight: 500; --mdc-icon-size: calc(21px * var(--s, 1)); transition: background-color .35s, color .35s; }
+  .pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pill ha-icon { flex: none; }
+  :host(:not([glass])) .pill { background: color-mix(in srgb, currentColor 18%, transparent) !important; color: inherit !important; }
+  :host([compact]) .top { position: relative; } :host([compact]) .note { position: absolute; top: -4px; right: -2px; } :host([compact]) .pill { font-size: 13px; padding: 4px; } :host([compact]) .pill ha-icon { display: none; }
+`;
+
+class TafelPerson extends TafelBase {
+  static getConfigElement() {
+    return document.createElement("tafel-person-editor");
+  }
+
+  static getStubConfig() {
+    return {};
+  }
+
+  setConfig(config) {
+    this._config = config || {};
+    this._entities = new Set([this._config.entity].filter(Boolean));
+    this._areas = [];
+    this.toggleAttribute("glass", this._config.style !== "solid");
+    this.style.setProperty("--s", sizeOf(this._config.size));
+    this._icon = document.createElement("ha-icon");
+    this._face = h("img", "face");
+    this._face.alt = "";
+    this._face.addEventListener("error", () => {
+      this._broken = this._face.src;
+      this._update();
+    });
+    this._name = h("span", "name");
+    this._main = h("button", "main press", this._icon, this._face, h("span", "text", this._name));
+    this._count = h("b");
+    this._note = h("button", "note press", ico("mdi:note-edit-outline"), this._count);
+    this._note.addEventListener("click", () => this._open("notes"));
+    this._pillIcon = ico("mdi:home");
+    this._pillText = h("span");
+    this._pill = h("button", "pill press", this._pillIcon, this._pillText);
+    [this._main, this._pill].forEach((el) => bindPress(el, () => this._tap(this._config.tap_action), () => this._tap(this._config.hold_action || { action: "more-info" })));
+    this._card = h("div", "card", h("div", "top", this._main, this._note), this._pill);
+    const style = document.createElement("style");
+    style.textContent = STYLE + PERSON_STYLE;
+    this.shadowRoot.replaceChildren(style, this._card);
+    if (this._hass) this._update();
+  }
+
+  getCardSize() {
+    return 2;
+  }
+
+  getGridOptions() {
+    return { columns: 6, min_columns: 3 };
+  }
+
+  _tap(action) {
+    if (!action || action.action === "popup") return this._open();
+    runAction(this, this._hass, action, this._config.entity).catch((e) => console.error("tafel-card:", e));
+  }
+
+  _open(jump) {
+    const { grid_options, layout_options, view_layout, visibility, size, tap_action, hold_action, ...c } = this._config;
+    if (this.preview || !c.entity) return;
+    const own = c.popup || {};
+    this._popup = TafelPopup.open(this, {
+      config: { style: "glass", ...own, cards: [{ ...c, popup: undefined, type: "custom:tafel-standort", jump }, ...list(own.cards)] },
+      source: this._card,
+      title: this._name.textContent,
+      icon: this._icon.icon || whoOf(c).icon,
+      color: () => this._color,
+      sub: () => {
+        const st = this._hass.states[c.entity];
+        return st ? sinceWords(st, placeText(this._hass, st)) : "Nicht gefunden";
+      },
+    });
+  }
+
+  _update() {
+    const hass = this._hass;
+    const c = this._config;
+    const st = hass.states[c.entity];
+    const sensor = noteSensor(hass, c);
+    this._entities = new Set([c.entity, sensor || "sensor.notizboard"].filter(Boolean));
+    this._color = placeColor(c, st);
+    const name = c.name || (st && st.attributes.friendly_name) || c.entity || "Noch niemand ausgewählt";
+    setText(this._name, name);
+    const picture = !c.icon && st && st.attributes.entity_picture;
+    const url = picture ? (hass.hassUrl ? hass.hassUrl(picture) : picture) : "";
+    if (url && this._face.getAttribute("src") !== url) this._face.src = url;
+    this._face.hidden = !url || this._broken === this._face.src;
+    setIcon(this._icon, this._face.hidden ? c.icon || (st && st.attributes.icon) || whoOf(c).icon : "");
+    const text = c.entity ? placeText(hass, st) : "Bitte auswählen";
+    this._pillText.textContent = text;
+    setIcon(this._pillIcon, placeIcon(st));
+    const color = cssColor(this._color);
+    this._pill.style.backgroundColor = color;
+    this._pill.style.color = textOn(this._color, this);
+    this._card.style.backgroundColor = this.hasAttribute("glass") ? "" : color;
+    this._card.style.color = this.hasAttribute("glass") ? "var(--primary-text-color, #15181c)" : textOn(this._color, this);
+    this._main.setAttribute("aria-label", `${name}, ${text}`);
+    const n = sensor ? notesOf(hass, sensor).length : 0;
+    this._note.hidden = !sensor;
+    this._count.hidden = !n;
+    this._count.textContent = n > 99 ? "99+" : n;
+    this._note.setAttribute("aria-label", n ? `Notizen von ${name}, ${n}` : `Notiz für ${name} schreiben`);
+  }
+}
+
+const PLACE_STYLE = `
+  .all { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); font-family: var(--ha-font-family-body, Roboto, sans-serif); color: var(--primary-text-color, #15181c); }
+  .map { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 22%, transparent); --ha-card-border-width: 0; --ha-card-border-radius: 22px; }
+  .map p, .none { margin: 0; padding: 22px 14px; text-align: center; color: var(--secondary-text-color, #555); }
+  h3 { margin: 8px 6px 0; font-size: 17px; font-weight: 500; }
+  .card .name, .card .sub { white-space: normal; overflow-wrap: anywhere; }
+  .dev.on .card { outline: 3px solid ${BLUE}; outline-offset: -1px; }
+  .paper { display: flex; align-items: center; gap: 8px; padding: 9px 6px 9px 15px; border-radius: 18px; color: #15181c; } .paper > span { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 16px; }
+  .paper small { display: block; font-size: 13px; opacity: .78; margin-top: 2px; white-space: normal; } .paper button { min-width: 44px; height: 44px; padding: 0 10px; border-radius: 22px; font-size: 14px; font-weight: 500; flex: none; }
+  .paper button.sure { background: ${RED}; color: #fff; }
+  .quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .quick button, textarea, .long { background: color-mix(in srgb, var(--card-background-color, #fff) 45%, transparent); border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 22%, transparent); }
+  .quick button { display: flex; align-items: center; gap: 9px; min-height: 48px; padding: 6px 13px; border-radius: 18px; font-size: 15px; text-align: left; } .quick ha-icon { flex: none; --mdc-icon-size: 21px; }
+  textarea { font: inherit; font-size: 16px; color: inherit; width: 100%; min-height: 76px; padding: 12px 14px; border-radius: 18px; resize: vertical; }
+  .opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .long { display: flex; padding: 3px; border-radius: 15px; } .long button { min-height: 38px; padding: 0 11px; border-radius: 12px; font-size: 14px; } .long .on { background: ${BLUE}; color: #fff; }
+  .inks { display: flex; gap: 2px; } .inks button { width: 30px; height: 40px; padding: 0; display: grid; place-items: center; } .inks i { width: 26px; height: 26px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .25); }
+  .inks .on i { box-shadow: 0 0 0 2px var(--card-background-color, #fff), 0 0 0 4px var(--primary-text-color, #15181c); }
+  .save { margin-left: auto; min-height: 44px; padding: 0 18px; border-radius: 16px; font-size: 15px; font-weight: 500; background: ${BLUE}; color: #fff; } .save:disabled { opacity: .5; }
+  .oops { margin: 0 6px; color: var(--error-color, ${RED}); font-size: 14px; }
+  textarea:focus-visible { outline: 3px solid ${BLUE}; outline-offset: 0; }
+`;
+
+/** Inhalt des Pop-ups: Landkarte, Entfernung, Adresse, Notizen und Geräte. */
+class TafelStandort extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._ink = "yellow";
+    this._keep = "today";
+  }
+
+  setConfig(config) {
+    this._config = config || {};
+    const style = document.createElement("style");
+    style.textContent = STYLE + PLACE_STYLE;
+    const card = () => document.createElement("tafel-card");
+    this._mapBox = h("div", "map");
+    this._way = card();
+    this._notes = h("div", "all");
+    this._devices = h("div", "all");
+    this.shadowRoot.replaceChildren(style, h("div", "all", this._mapBox, this._way, this._notes, this._devices));
+    this._mapKey = this._noteKey = this._devKey = undefined;
+    if (this._hass) this.hass = this._hass;
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  connectedCallback() {
+    this._clock = setInterval(() => {
+      const win = closestDeep(this, "tafel-popup");
+      if (win) win.update();
+      else if (this._hass) this.hass = this._hass;
+    }, 20000);
+    if (this._config && this._config.jump === "notes") this._jump();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._clock);
+  }
+
+  /** Erst wenn das Pop-up aufgeklappt ist, stimmt die Stelle. */
+  _jump() {
+    setTimeout(() => this.isConnected && this._notes.childElementCount && this._notes.scrollIntoView({ block: "start", behavior: "smooth" }), 420);
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const c = this._config;
+    if (!c) return;
+    const st = hass.states[c.entity];
+    const ids = devicesOf(hass, c).filter((id) => hass.states[id]);
+    const home = homePlace(hass);
+    const at = hasPlace(st) ? st : ids.map((id) => hass.states[id]).find(hasPlace);
+    const away = !!st && st.state !== "home" && !OFFLINE.includes(st.state);
+
+    const show = (el, cfg) => {
+      const key = JSON.stringify(cfg);
+      if (el._key !== key) {
+        el._key = key;
+        el.setConfig({ style: "glass", tap_action: { action: "none" }, ...cfg });
+      }
+      el.hass = hass;
+    };
+    const address = addressOf(hass, c);
+    const far = away && home && at ? metersBetween(placeOf(at), home) : undefined;
+    // Unterwegs steht die Adresse unter der Entfernung, sonst in einer eigenen Zeile.
+    if (far !== undefined) show(this._way, { name: `${distanceText(far)} bis nach Hause`, icon: "mdi:home-map-marker", color: placeColor(c, st), secondary: { text: address || "Luftlinie" } });
+    else if (address) show(this._way, { name: "Adresse", icon: "mdi:map-marker-radius", color: placeColor(c, st), secondary: { text: address } });
+    this._way.hidden = far === undefined && !address;
+
+    this._updateMap(ids, st, far !== undefined ? [placeOf(at), home] : undefined);
+    this._updateNotes();
+    this._updateDevices(ids);
+  }
+
+  /* --- Landkarte: die Karte „map“ aus Home Assistant --- */
+
+  _updateMap(ids, st, line) {
+    const hass = this._hass;
+    const c = this._config;
+    this._line = line;
+    const placed = ids.filter((id) => hasPlace(hass.states[id]));
+    // Ohne Gerät mit Standort zeigt die Landkarte die Person selbst.
+    const who = placed.length ? placed : hasPlace(st) ? [c.entity] : [];
+    if (!who.includes(this._focus)) this._focus = undefined;
+    const names = c.device_names || {};
+    const zone = !this._focus && hasPlace(hass.states["zone.home"]);
+    const entities = [
+      ...(zone ? [{ entity: "zone.home", focus: true }] : []),
+      ...(this._focus ? [this._focus] : who).map((id) => ({ entity: id, name: names[id] || entityName(hass, id), label_mode: "icon", color: placeColor(c, hass.states[id]) })),
+    ];
+    const key = JSON.stringify([who, this._focus, c.hours, entities.map((x) => x.color)]);
+    if (key !== this._mapKey) {
+      this._mapKey = key;
+      if (!who.length) {
+        this._map = undefined;
+        const p = h("p");
+        p.textContent = "Noch kein Standort bekannt.";
+        this._mapBox.replaceChildren(p);
+        return;
+      }
+      const config = { type: "map", entities, hours_to_show: Number(c.hours) || 0, auto_fit: true, fit_zones: true, default_zoom: 14, aspect_ratio: "16:10" };
+      if (this._map) this._map.setConfig(config);
+      else
+        window.loadCardHelpers().then((helpers) => {
+          if (key !== this._mapKey) return this._hass && ((this._mapKey = undefined), (this.hass = this._hass));
+          const mount = () => {
+            this._map = helpers.createCardElement(config);
+            this._map.addEventListener("ll-rebuild", (e) => (e.stopPropagation(), mount()), { once: true });
+            this._map.hass = this._hass;
+            this._mapBox.replaceChildren(this._map);
+          };
+          mount();
+          [600, 1500, 3500].forEach((t) => setTimeout(() => this._drawLine(), t));
+        });
+    }
+    if (this._map) this._map.hass = hass;
+    this._drawLine();
+  }
+
+  /**
+   * Gepunktete Luftlinie. Die Karte „map“ kennt dafür keine Option, deshalb kommt sie zu den Wegen der
+   * Landkarte darin dazu. Ändert Home Assistant das einmal, fehlt nur die Linie.
+   */
+  _drawLine() {
+    const map = this._map && this._map.shadowRoot && this._map.shadowRoot.querySelector("ha-map");
+    if (!map) return;
+    // Platz für die Sprechblasen, die über ihrem Punkt stehen.
+    if (!map.fitPadding) map.fitPadding = { top: 48 };
+    const line = this._focus ? undefined : this._line;
+    const key = JSON.stringify(line || "");
+    const paths = list(map.paths);
+    const old = paths.filter((x) => x.tafel);
+    if (line ? old.length && old[0].tafel === key : !old.length) return;
+    const [a, b] = line || [];
+    const n = 14;
+    const dots = line
+      ? Array.from({ length: n - 1 }, (_, i) => ({
+          tafel: key,
+          name: "Luftlinie nach Hause",
+          color: cssColor(BLUE),
+          points: [{ point: [a[0] + ((b[0] - a[0]) * (i + 1)) / n, a[1] + ((b[1] - a[1]) * (i + 1)) / n], timestamp: new Date() }],
+        }))
+      : [];
+    map.paths = [...paths.filter((x) => !x.tafel), ...dots];
+  }
+
+  /* --- Geräte --- */
+
+  _updateDevices(ids) {
+    const hass = this._hass;
+    const c = this._config;
+    const key = ids.join();
+    if (key !== this._devKey) {
+      this._devKey = key;
+      const title = h("h3");
+      title.textContent = ids.length === 1 ? "Gerät" : "Geräte";
+      this._cards = ids.map((id) => {
+        const card = document.createElement("tafel-card");
+        const box = h("div", "dev", card);
+        // Antippen holt das Gerät in die Mitte der Landkarte, nochmal zeigt wieder alles.
+        box.addEventListener("click", () => {
+          if (!hasPlace(this._hass.states[id])) return;
+          this._focus = this._focus === id ? undefined : id;
+          this.hass = this._hass;
+          if (this._focus) this._mapBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }, true);
+        return { id, card, box };
+      });
+      this._devices.replaceChildren(...(ids.length ? [title, ...this._cards.map((x) => x.box)] : []));
+    }
+    this._cards.forEach(({ id, card, box }) => {
+      const st = hass.states[id];
+      const battery = batteryOf(hass, id);
+      box.classList.toggle("on", this._focus === id);
+      const cfg = {
+        style: "glass",
+        name: (c.device_names || {})[id] || entityName(hass, id),
+        icon: st.attributes.icon || ((hass.entities[id] || {}).platform === "mobile_app" ? "mdi:cellphone" : "mdi:crosshairs-gps"),
+        color: placeColor(c, st),
+        secondary: { text: [placeText(hass, st), battery !== undefined && `Akku ${battery} %`].filter(Boolean).join(", ") },
+        tap_action: { action: "none" },
+      };
+      const now = JSON.stringify(cfg);
+      if (card._key !== now) {
+        card._key = now;
+        card.setConfig(cfg);
+      }
+      card.hass = hass;
+      card.shadowRoot.querySelector(".main").classList.toggle("idle", !hasPlace(st));
+    });
+  }
+
+  /* --- Notizen --- */
+
+  _call(service, data) {
+    this._oops.textContent = "";
+    return this._hass.callService("notizboard", service, data).then(
+      () => true,
+      (err) => {
+        this._oops.textContent = (err && err.message) || "Das hat nicht geklappt.";
+        return false;
+      }
+    );
+  }
+
+  async _write(text, field) {
+    const note = String(text || "").trim();
+    if (!note || this._busy) return;
+    const data = { text: note, person: this._config.entity, color: this._ink };
+    if (this._keep === "4h") data.expires_in = 4;
+    if (this._keep === "today") data.expires_in = Math.max(0.05, Math.round((new Date().setHours(23, 59, 59, 0) - Date.now()) / 36000) / 100);
+    this._busy = this._save.disabled = true;
+    const ok = await this._call("add_note", data);
+    this._busy = this._save.disabled = false;
+    if (ok && field) field.value = "";
+  }
+
+  _buildNotes() {
+    const c = this._config;
+    const title = h("h3");
+    title.textContent = "Notizen";
+    this._papers = h("div", "all");
+    const quick = list(c.templates || NOTE_TEMPLATES).map((t) => (typeof t === "string" ? { text: t } : t)).filter((t) => t && t.text).map((t) => {
+      const b = h("button", "press", t.icon ? ico(t.icon) : null, t.text);
+      b.addEventListener("click", () => this._write(t.text));
+      return b;
+    });
+    const text = h("textarea");
+    text.maxLength = 1000;
+    text.placeholder = "Eigene Notiz schreiben …";
+    text.setAttribute("aria-label", "Eigene Notiz");
+    const choice = (cls, options, now, pick) => {
+      const box = h("div", cls);
+      const draw = (value) => [...box.children].forEach((b) => {
+        b.classList.toggle("on", b._value === value);
+        b.setAttribute("aria-pressed", String(b._value === value));
+      });
+      box.append(...options.map(([value, inner, label]) => {
+        const b = h("button", "press", inner);
+        b._value = value;
+        if (label) b.setAttribute("aria-label", label);
+        b.addEventListener("click", () => (pick(value), draw(value)));
+        return b;
+      }));
+      draw(now);
+      return box;
+    };
+    const long = choice("long", [["today", "Heute"], ["4h", "4 Std."], ["none", "Dauerhaft"]], this._keep, (v) => (this._keep = v));
+    const inks = choice("inks", Object.entries(NOTE_COLORS).map(([k, color]) => {
+      const dot = h("i");
+      dot.style.background = color;
+      return [k, dot, NOTE_COLOR_NAMES[k]];
+    }), this._ink, (v) => (this._ink = v));
+    this._save = h("button", "save press", "Speichern");
+    this._save.addEventListener("click", () => this._write(text.value, text));
+    this._oops = h("p", "oops");
+    this._oops.setAttribute("role", "alert");
+    this._notes.replaceChildren(title, this._papers, h("div", "quick", ...quick), text, h("div", "opts", long, inks, this._save), this._oops);
+  }
+
+  _updateNotes() {
+    const hass = this._hass;
+    const sensor = noteSensor(hass, this._config);
+    if (!sensor) {
+      if (this._noteKey !== null) this._notes.replaceChildren();
+      this._noteKey = null;
+      return;
+    }
+    // Das Schreibfeld bleibt stehen, damit angefangener Text nicht verschwindet.
+    if (!this._noteKey) this._buildNotes();
+    const notes = notesOf(hass, sensor);
+    const key = JSON.stringify([notes, Math.floor(Date.now() / 60000)]);
+    if (key === this._noteKey) return;
+    this._noteKey = key;
+    const none = h("p", "none");
+    none.textContent = "Noch keine Notizen.";
+    this._papers.replaceChildren(
+      ...notes.map((n) => {
+        const ago = (t) => (Date.now() - new Date(t) < 60000 ? "gerade eben" : sinceText(hass, { last_changed: t }).replace(/^./, (x) => x.toLowerCase()));
+        const small = h("small");
+        const until = n.expires && new Date(n.expires);
+        const time = until && until.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+        const today = until && until.toDateString() === new Date().toDateString();
+        small.textContent = [n.author, ago(n.created), until && (today && until.getHours() === 23 && until.getMinutes() > 57 ? "nur heute" : `bis ${today ? "" : `${until.toLocaleDateString("de-DE", { day: "numeric", month: "numeric" })} `}${time} Uhr`)].filter(Boolean).join(", ");
+        const text = h("span");
+        text.textContent = n.text;
+        text.append(small);
+        const el = h("div", "paper", n.pinned ? ico("mdi:pin") : null, text);
+        el.style.background = NOTE_COLORS[n.color] || NOTE_COLORS.yellow;
+        if (mayDelete(hass, n)) {
+          const del = h("button", "press", ico("mdi:delete-outline"));
+          del.setAttribute("aria-label", `Notiz löschen: ${n.text}`);
+          // Erst der zweite Tipp löscht.
+          del.addEventListener("click", () => {
+            if (del.classList.contains("sure")) return this._call("delete_note", { note_id: n.id });
+            del.classList.add("sure");
+            del.replaceChildren("Löschen?");
+            del.setAttribute("aria-label", `Wirklich löschen: ${n.text}`);
+            setTimeout(() => {
+              del.classList.remove("sure");
+              del.replaceChildren(ico("mdi:delete-outline"));
+            }, CONFIRM_MS);
+          });
+          el.append(del);
+        }
+        return el;
+      }),
+      ...(notes.length ? [] : [none])
+    );
+  }
+}
+
 /* ---------- Querstapel ---------- */
 
 /** Mehrere Karten nebeneinander. Was nicht in die Zeile passt, rutscht in die nächste. */
@@ -1889,7 +2441,7 @@ class TafelQuerstapel extends HTMLElement {
 
 const stackColumns = (c) => Math.min(6, Math.max(1, Number(c.columns) || 3));
 /** Die Größe des Stapels gilt für alle Buttons ohne eigene Größe. */
-const stackConfig = (stack, c) => (stack.size && !c.size && c.type === "custom:tafel-card" ? { ...c, size: stack.size } : c);
+const stackConfig = (stack, c) => (stack.size && !c.size && ["custom:tafel-card", PERSON].includes(c.type) ? { ...c, size: stack.size } : c);
 function stackCard(card, n, preview) {
   card.setAttribute("fill", "");
   card.toggleAttribute("compact", n > 2);
@@ -2202,7 +2754,7 @@ function glassy(card) {
   return { ...rest, style: "glass", ...(subs.length ? { sub_buttons: subs } : {}) };
 }
 const STACK = "custom:tafel-querstapel";
-const isList = (c) => [LIGHTS, WINDOWS, HEATING].includes(c.type);
+const isList = (c) => [LIGHTS, WINDOWS, HEATING, PERSON].includes(c.type);
 const isOwnCard = (c) => ["custom:tafel-card", STACK].includes(c.type) || isList(c);
 /** Aussehen setzen, bei Querstapeln samt Inhalt. */
 function restyle(c, style) {
@@ -2337,7 +2889,7 @@ const LABELS = {
   sub_buttons: "Sub-Buttons", expand_buttons: "Buttons zum Aufklappen", sub_button_layout: "Platz der Sub-Buttons",
   tap_action: "Antippen", hold_action: "Lange drücken", rooms: "Räume", active_color: "Farbe bei Licht an",
   opacity: "Deckkraft", blur: "Unschärfe dahinter", fixed: "Fest am unteren Rand",
-  area: "Nur dieser Raum (leer = ganzes Haus)", count_area: "In welchem Raum zählen? (leer = ganzes Haus)", size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
+  area: "Nur dieser Raum (leer = ganzes Haus)", count_area: "In welchem Raum zählen? (leer = ganzes Haus)", size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", address: "Sensor für die Adresse (leer = automatisch)", templates: "Vorlagen", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
 };
 const field = (label, selector) => ({ label, selector });
 const RULE_FIELDS = {
@@ -2438,6 +2990,7 @@ const KINDS = {
   separator: ["Trennzeile", "Überschrift, auch mit Buttons", () => [h("span", "sep", ico("mdi:floor-lamp"), txt("em", "", "Lampen"), h("u"), mini("mdi:lightbulb"))]],
   heating: ["Heizung", "Temperatur, Zeitplan, Betriebsart", () => [mini("mdi:radiator", "", ORANGE), h("span", "deg", ico("mdi:minus"), txt("em", "", "21,0°"), ico("mdi:plus"))]],
   windows: ["Fenster und Türen", "Offene oben, einzeln anklickbar", () => [mini("mdi:window-open-variant", "Bad", BLUE), mini("mdi:door-open", "Balkon", BLUE), mini("mdi:window-closed-variant", "Küche")]],
+  person: ["Person, Tier, Auto", "Wo ist wer? Mit Landkarte", () => [mini("mdi:face-man", "Zuhause", GREEN), mini("mdi:paw", "Unterwegs", BLUE)]],
   slider: ["Regler", "Lampe, Rollo, Lautstärke", () => [mini("mdi:lightbulb", "", YELLOW), h("span", "knob")]],
 };
 
@@ -2525,7 +3078,7 @@ const EDITOR_STYLE = `
   .sep { display: flex; align-items: center; gap: 6px; width: 100%; --mdc-icon-size: 18px; } .sep em { font-size: 13px; font-weight: 500; }
   .sep u { flex: 1; height: 3px; border-radius: 2px; background: var(--secondary-text-color); opacity: .4; }
   .deg { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 18px; background: var(--card-background-color, #fff); border: 1px solid var(--divider-color); --mdc-icon-size: 16px; } .deg em { font-size: 14px; font-weight: 500; }
-  .member { display: flex; align-items: center; } .member .check { flex: 1; min-width: 0; overflow-wrap: anywhere; } .member input { flex: none; }
+  .member { display: flex; align-items: center; } .member .check { flex: 1; min-width: 0; overflow-wrap: anywhere; } .member input { flex: none; } .who b { display: block; font-weight: 500; } .who small { display: block; font-size: 13px; color: var(--secondary-text-color, #555); }
   .knob { width: 74px; height: 28px; border-radius: 14px; background: linear-gradient(90deg, ${YELLOW} 65%, color-mix(in srgb, ${YELLOW} 35%, transparent) 65%); }
   .order { display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 6px 4px 6px 10px; margin-bottom: 6px; border-radius: 14px; background: var(--secondary-background-color); user-select: none; -webkit-user-select: none; }
   .order span { flex: 1; min-width: 0; margin-left: 10px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
@@ -2975,7 +3528,7 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Was möchtest du anlegen?",
       content: [
-        this._kinds(["button", "stack", "bar", "lights", "heating", "windows", "gauge", "separator"], (key) => {
+        this._kinds(["button", "stack", "bar", "person", "lights", "heating", "windows", "gauge", "separator"], (key) => {
           if (key === "button") return device(this._pickDevice([]));
           if (key === "gauge")
             return device({
@@ -2986,7 +3539,7 @@ class TafelEditor extends HTMLElement {
           if (key === "separator") return this._set([], { ...outer, type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" });
           if (key === "stack") return this._retype({ ...outer, type: STACK, ...TafelQuerstapel.getStubConfig() });
           if (key === "bar") return this._retype({ type: "custom:tafel-raumleiste", ...TafelRaumleiste.getStubConfig() });
-          return this._retype({ ...outer, type: COUNTS[key].type });
+          return this._retype({ ...outer, type: key === "person" ? PERSON : COUNTS[key].type });
         }),
       ],
     };
@@ -3173,12 +3726,159 @@ class TafelEditor extends HTMLElement {
     };
   }
 
+  /* --- Seiten: Person, Tier, Gegenstand --- */
+
+  /** Wem ist ein Tracker schon zugeordnet? Schaut in Home Assistant und in diesem Dashboard nach. */
+  _ownerOf(id, path) {
+    const hass = this._hass;
+    const mine = this._get(path) || {};
+    const names = new Set(Object.values(hass.states).filter((st) => domainOf(st.entity_id) === "person" && list(st.attributes.device_trackers).includes(id)).map((st) => st.attributes.friendly_name || st.entity_id));
+    const look = (node) => {
+      if (!node || typeof node !== "object") return;
+      if (node.type === PERSON && node.entity && node.entity !== mine.entity && [node.entity, ...list(node.devices)].includes(id)) names.add(node.name || entityName(hass, node.entity));
+      Object.values(node).forEach(look);
+    };
+    look(this._lovelace && (this._lovelace.config || this._lovelace));
+    return names.size ? `Gehört zu ${[...names].join(", ")}` : "Noch nicht zugeordnet";
+  }
+
+  /** Tracker mit Standort. Reine WLAN-Geräte vom Router bleiben draußen, davon gibt es oft Hunderte. */
+  _trackers() {
+    return Object.values(this._hass.states)
+      .filter((st) => domainOf(st.entity_id) === "device_tracker" && !((this._hass.entities || {})[st.entity_id] || {}).hidden && (hasPlace(st) || st.attributes.source_type === "gps"))
+      .map((st) => st.entity_id)
+      .sort((a, b) => entityName(this._hass, a).localeCompare(entityName(this._hass, b)));
+  }
+
+  _page_person({ path }) {
+    const c = this._get(path);
+    const hass = this._hass;
+    const kind = Object.keys(WHO).find((k) => WHO[k] === whoOf(c));
+    const isPerson = kind === "person";
+    const persons = Object.keys(hass.states).filter((id) => domainOf(id) === "person");
+    const all = isPerson ? persons : [...new Set([...this._trackers(), c.entity].filter(Boolean))];
+    const other = (pick) => this._row("mdi:plus", "Anderes Gerät", "Falls es hier fehlt", () => this._go("device", { title: "Welches Gerät?", filter: (id) => domainOf(id) === "device_tracker", pick: (id) => (this._stack.pop(), pick(id)) }), { end: "" });
+    const choose = (id) => {
+      const { devices, device_names, address, ...rest } = this._get(path);
+      this._set(path, { ...rest, entity: id });
+    };
+    const rowFor = (id) =>
+      this._row(isPerson ? "mdi:account" : "mdi:crosshairs-gps", entityName(hass, id), isPerson ? placeText(hass, hass.states[id]) : this._ownerOf(id, path), () => choose(id), {
+        cls: id === c.entity ? "on" : "",
+        end: id === c.entity ? "mdi:check-circle" : "mdi:circle-outline",
+      });
+    const notes = c.entity && noteSensor(hass, { ...c, notes: undefined });
+    const inPopup = path[path.length - 3] === "popup";
+    return {
+      title: c.name || (c.entity ? entityName(hass, c.entity) : "Wer oder was ist es?"),
+      back: this._untouched(path),
+      content: [
+        inPopup ? this._listPreview(path) : path.length > 0 && c.entity && this._personPreview(path),
+        this._segment(Object.entries(WHO).map(([k, w]) => [k, w.label]), kind, (k) => {
+          const { entity, devices, device_names, address, name, icon, ...rest } = this._get(path);
+          this._set(path, k === "person" ? (delete rest.kind, rest) : { ...rest, kind: k });
+        }),
+        txt("h3", "", isPerson ? "Welche Person?" : "Welcher Tracker?"),
+        ...all.map(rowFor),
+        !all.length && txt("p", "note", isPerson ? "In Home Assistant ist noch keine Person angelegt. Das geht unter Einstellungen, Personen." : "Kein Gerät mit Standort gefunden."),
+        !isPerson && other(choose),
+        ...(c.entity
+          ? [
+              this._row(c.icon || whoOf(c).icon, "Name und Symbol", c.name || "Wie in Home Assistant", () => this._go("name", { path, icons: whoOf(c).icons })),
+              this._row("mdi:cellphone-marker", "Geräte auf der Landkarte", devicesOf(hass, c).map((id) => (c.device_names || {})[id] || entityName(hass, id)).join(", ") || "Keine", () => this._go("trackers", { path })),
+              isPerson && this._row("mdi:note-edit-outline", "Notizen", notes ? (c.notes === false ? "Aus" : "Aus deinem Notizboard") : "Dafür fehlt das Notizboard", () => this._go("notes", { path })),
+              txt("h3", "", "Weg der letzten Stunden"),
+              this._segment([[undefined, "Aus"], [6, "6 Std."], [12, "12 Std."], [24, "24 Std."]], Number(c.hours) || undefined, (v) => this._set([...path, "hours"], v)),
+              txt("h3", "", "Farbe zu Hause"),
+              this._dots(c.home_color, (v) => this._set([...path, "home_color"], v), "Grün"),
+              txt("h3", "", "Farbe unterwegs"),
+              this._dots(c.away_color, (v) => this._set([...path, "away_color"], v), "Blau"),
+              ...this._sizePick("Größe", path, "size"),
+              ...this._listStyle(path),
+              this._form([{ name: "address", selector: { entity: { filter: { domain: "sensor" } } } }], { address: c.address || undefined }, (v) => this._set([...path, "address"], v.address || undefined, false)),
+            ]
+          : []),
+        path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  _personPreview(path) {
+    const el = document.createElement("tafel-person");
+    el.preview = true;
+    const apply = () => el.setConfig(this._get(path));
+    apply();
+    el.hass = this._hass;
+    this._live.push((hass) => (el.hass = hass));
+    this._refresh.push(apply);
+    return el;
+  }
+
+  _page_trackers({ path }) {
+    const c = this._get(path);
+    const hass = this._hass;
+    const now = devicesOf(hass, c);
+    const ids = [...new Set([...now, ...this._trackers()])];
+    const save = (next) => this._set([...path, "devices"], next);
+    return {
+      title: "Geräte auf der Landkarte",
+      content: [
+        txt("p", "hint", `Setze Häkchen bei allem, was zu ${c.name || entityName(hass, c.entity)} gehört.`),
+        ...ids.map((id) => {
+          const box = this._check("", now.includes(id), (on) => save(on ? [...now, id] : now.filter((x) => x !== id)));
+          box.append(h("span", "who", txt("b", "", (c.device_names || {})[id] || entityName(hass, id)), txt("small", "", now.includes(id) ? `Gehört zu ${c.name || entityName(hass, c.entity)}` : this._ownerOf(id, path))));
+          const edit = h("button", "icon", ico("mdi:pencil"));
+          edit.setAttribute("aria-label", `${entityName(hass, id)} umbenennen`);
+          edit.addEventListener("click", () => this._go("trackername", { path, id }));
+          return h("div", "member", box, edit);
+        }),
+        !ids.length && txt("p", "note", "Kein Gerät mit Standort gefunden."),
+        this._row("mdi:plus", "Anderes Gerät", "Falls es hier fehlt", () =>
+          this._go("device", { title: "Welches Gerät?", filter: (id) => domainOf(id) === "device_tracker" && !ids.includes(id), pick: (id) => (this._stack.pop(), save([...now, id])) }), { end: "" }),
+        domainOf(c.entity) === "person" && txt("p", "hint", "Ob jemand zu Hause ist, sagt die Person in Home Assistant. Ein GPS-Tracker, den du nur hier ankreuzt, ändert daran nichts."),
+      ],
+    };
+  }
+
+  _page_trackername({ path, id }) {
+    const names = (this._get(path) || {}).device_names || {};
+    return {
+      title: entityName(this._hass, id),
+      content: [
+        this._form([{ name: "name", selector: { text: {} } }], { name: names[id] }, (v) => {
+          const { [id]: old, ...rest } = (this._get(path) || {}).device_names || {};
+          const next = v.name ? { ...rest, [id]: v.name } : rest;
+          this._set([...path, "device_names"], Object.keys(next).length ? next : undefined, false);
+        }),
+        txt("p", "hint", "So heißt das Gerät im Pop-up und auf der Landkarte."),
+      ],
+    };
+  }
+
+  _page_notes({ path }) {
+    const c = this._get(path);
+    const found = noteSensor(this._hass, { ...c, notes: undefined });
+    return {
+      title: "Notizen",
+      content: found
+        ? [
+            this._check("Notizen anzeigen", c.notes !== false, (on) => this._set([...path, "notes"], on ? undefined : false)),
+            c.notes !== false && txt("h3", "", "Vorlagen zum Antippen"),
+            c.notes !== false &&
+              this._form([{ name: "templates", selector: objects("text", "icon", { text: field("Text", { text: {} }), icon: field("Symbol", { icon: {} }) }) }], { templates: c.templates || NOTE_TEMPLATES }, (v) =>
+                this._set([...path, "templates"], JSON.stringify(v.templates) === JSON.stringify(NOTE_TEMPLATES) ? undefined : list(v.templates), false)
+              ),
+          ]
+        : [txt("p", "note", "Notizen kommen aus der Integration Notizboard. Sobald sie installiert ist und die Person kennt, erscheinen sie hier von selbst.")],
+    };
+  }
+
   /* --- Seite: Anzahl --- */
 
   _countInfo(c) {
     const kinds = countKinds(c);
     if (!kinds.length) return "Aus";
-    return kinds.map((k) => ({ lights: "Lichter", windows: "Fenster", heating: "Heizung" })[k]).join(", ") + (c.count === undefined ? " (automatisch)" : "");
+    return kinds.map((k) => ({ lights: "Lichter", windows: "Fenster", heating: "Heizung", persons: "Personen" })[k]).join(", ") + (c.count === undefined ? " (automatisch)" : "");
   }
 
   _countRow(path) {
@@ -3311,9 +4011,9 @@ class TafelEditor extends HTMLElement {
     });
   }
 
-  _page_name({ path }) {
+  _page_name({ path, icons }) {
     const c = this._get(path) || {};
-    const suggested = ["mdi:power", "mdi:lightbulb", "mdi:sofa", "mdi:fridge", "mdi:bed", "mdi:bathtub", "mdi:television", "mdi:coffee", "mdi:star"];
+    const suggested = icons || ["mdi:power", "mdi:lightbulb", "mdi:sofa", "mdi:fridge", "mdi:bed", "mdi:bathtub", "mdi:television", "mdi:coffee", "mdi:star"];
     const chips = h(
       "div",
       "dots",
@@ -3332,7 +4032,7 @@ class TafelEditor extends HTMLElement {
         h("div", "", this._form(NAME_SCHEMA, c, (v) => this._set(path, v, false))),
         txt("h3", "", "Schnellauswahl"),
         chips,
-        !isCard && path[path.length - 2] !== "items" && txt("p", "hint", "Ohne Namen wird nur das Symbol gezeigt."),
+        !isCard && !icons && path[path.length - 2] !== "items" && txt("p", "hint", "Ohne Namen wird nur das Symbol gezeigt."),
       ],
     };
   }
@@ -3871,6 +4571,12 @@ class TafelEditor extends HTMLElement {
       stack: () => append({ type: STACK, columns: 4, cards: [] }),
       lights: () => append({ type: LIGHTS }),
       windows: () => append({ type: WINDOWS }),
+      person: () => {
+        if (!inStack) return append({ type: PERSON, grid_options: { columns: 6 } });
+        const n = list(this._get(path)).length;
+        append({ type: PERSON });
+        this._go("part", { path: [...path, n] });
+      },
       heating: () => {
         // Im Pop-up eines Raums gleich dessen Heizung vorschlagen.
         const owner = this._get(path.slice(0, -2)) || {};
@@ -3887,9 +4593,9 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Was möchtest du hinzufügen?",
       content: inStack
-        ? [this._kinds(["button", "gauge"], pick), blank, other]
+        ? [this._kinds(["button", "gauge", "person"], pick), blank, other]
         : [
-            this._kinds(["button", "stack", "slider", "lights", "heating", "windows", "gauge", "separator"], pick),
+            this._kinds(["button", "stack", "slider", "person", "lights", "heating", "windows", "gauge", "separator"], pick),
             this._row("mdi:lightbulb", "Schalter", "Klein, Antippen schaltet direkt", device("Welches Gerät schalten?", switchable, (id) => withWidth(suggestCard(hass, id, true), 6))),
             this._row("mdi:thermometer", "Messwert", "Temperatur, Fenster, Strom …", device("Welcher Messwert?", (id) => ["sensor", "binary_sensor"].includes(domainOf(id)), (id) => withWidth(suggestCard(hass, id, true), 6))),
             this._row("mdi:cctv", "Kamera", "Livebild", device("Welche Kamera?", (id) => domainOf(id) === "camera", (id) => ({ type: "picture-entity", entity: id, camera_view: "live", show_name: false, show_state: false }))),
@@ -3940,6 +4646,7 @@ class TafelEditor extends HTMLElement {
     if (c.type === LIGHTS) return this._page_lights({ path });
     if (c.type === WINDOWS) return this._page_windows({ path });
     if (c.type === HEATING) return this._page_heating({ path });
+    if (c.type === PERSON) return this._page_person({ path });
     const slot = h("div");
     loadCardEditors().then(() => {
       const el = document.createElement("hui-card-element-editor");
@@ -4212,6 +4919,11 @@ class TafelHeizungEditor extends TafelEditor {
     return { name: "heating", path: [] };
   }
 }
+class TafelPersonEditor extends TafelEditor {
+  _home() {
+    return { name: "person", path: [] };
+  }
+}
 class TafelQuerstapelEditor extends TafelEditor {
   _home() {
     return { name: "stack", path: [] };
@@ -4250,13 +4962,16 @@ define("tafel-fenster", TafelFenster);
 define("tafel-fenster-editor", TafelFensterEditor);
 define("tafel-heizung", TafelHeizung);
 define("tafel-heizung-editor", TafelHeizungEditor);
+define("tafel-person", TafelPerson);
+define("tafel-standort", TafelStandort);
+define("tafel-person-editor", TafelPersonEditor);
 define("tafel-card-editor", TafelCardEditor);
 define("tafel-raumleiste-editor", TafelRaumleisteEditor);
 
 window.customCards = window.customCards || [];
 // Home Assistant sucht den Namen im Fenstertitel mit find() in dieser Liste. Die Arten ohne eigenen Eintrag
 // bekommen ihn hier, sonst stünde dort nur „-Karte anpassen“. In der Auswahl selbst erscheinen sie nicht.
-const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter", "tafel-fenster": "Tafel Fenster", "tafel-heizung": "Tafel Heizung" };
+const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter", "tafel-fenster": "Tafel Fenster", "tafel-heizung": "Tafel Heizung", "tafel-person": "Tafel Person" };
 Object.defineProperty(window.customCards, "find", {
   configurable: true,
   writable: true,
@@ -4269,6 +4984,6 @@ window.customCards.push({
   type: "tafel-card",
   name: "Tafel Card",
   preview: true,
-  description: "Button, Querstapel, Raumleiste, Lichterliste, Heizung, Fenster, Rundanzeige oder Trennzeile",
+  description: "Button, Querstapel, Raumleiste, Personen, Lichterliste, Heizung, Fenster, Rundanzeige oder Trennzeile",
 });
 console.info(`%c TAFEL-CARD %c ${VERSION} `, `background:${BLUE};color:#fff;font-weight:700`, `background:${YELLOW};color:#15181c`);

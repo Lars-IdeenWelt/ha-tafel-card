@@ -122,11 +122,11 @@ Verlangt eine Alarmanlage oder ein Schloss einen Code, erscheint beim Antippen e
 
 Zeigt, wie viele Lichter an sind (gelb), wie viele Fenster und Türen offen stehen (blau) und wie viele Räume gerade heizen (orange). In der Raumleiste und an Sub-Buttons steht die Zahl in der Ecke und verschwindet bei null, an Karten steht sie als Text unter dem Namen.
 
-Ohne Angabe zählt ein Button das, was als Liste in seinem Pop-up steht: `tafel-lichter`, `tafel-fenster` oder `tafel-heizung`. Was dort ausgeschlossen ist, zählt nicht mit.
+Ohne Angabe zählt ein Button das, was als Liste in seinem Pop-up steht: `tafel-lichter`, `tafel-fenster`, `tafel-heizung` oder `tafel-person`. Was dort ausgeschlossen ist, zählt nicht mit.
 
 | Option | Bedeutung |
 |---|---|
-| `count` | `false`: keine Zahl. Sonst eine Liste aus `lights`, `windows` und `heating` |
+| `count` | `false`: keine Zahl. Sonst eine Liste aus `lights`, `windows`, `heating` und `persons` (Personen zu Hause, ohne Tiere und Gegenstände) |
 | `count_area` | Nur in diesem Bereich zählen. Ohne Angabe der Bereich aus den Farbregeln, sonst das ganze Haus |
 
 ```yaml
@@ -216,6 +216,41 @@ Bedient die Integration [Raumheizung](https://github.com/Lars-IdeenWelt/ha-raumh
 | `title` | Überschrift (Standard „Heizung“) |
 | `tap_action` | Andere Aktion beim Antippen |
 | `size`, `style` | Wie bei der Lichterliste |
+
+## Personen, Tiere, Gegenstände: `custom:tafel-person`
+
+![Personen](bilder/personen.png)
+
+Zeigt, ob jemand zu Hause ist. Der Status ändert sich von selbst und kommt aus Home Assistant: „Zuhause“, der Name einer Zone wie „Arbeit“ oder „Unterwegs“. Antippen öffnet ein eigenes Pop-up mit Landkarte, Entfernung nach Hause (Luftlinie), Adresse, Notizen und den Geräten. Antippen eines Geräts holt es in die Mitte der Landkarte.
+
+GPS-Tracker werden mit `devices` zugeordnet. Bei einer Person ändern sie nur die Landkarte, nicht den Status. Für ein Tier oder ein Auto ist der Tracker selbst die `entity`.
+
+| Option | Bedeutung |
+|---|---|
+| `entity` | Person, bei Tieren und Gegenständen der Tracker (`device_tracker`) |
+| `kind` | `person` (Standard), `pet` oder `thing` |
+| `name`, `icon` | Ohne `icon` erscheint das Foto aus Home Assistant, falls es eins gibt |
+| `devices` | Geräte auf der Landkarte. Ohne Angabe die der Person in Home Assistant |
+| `device_names` | Eigene Namen für Geräte |
+| `hours` | Weg der letzten Stunden auf der Landkarte, z. B. `12`. Standard aus |
+| `address` | Sensor mit der Adresse. Ohne Angabe der Standort-Sensor der Home-Assistant-App, `false` blendet sie aus |
+| `notes` | `false`: keine Notizen |
+| `templates` | Vorlagen für Notizen, je `text` und `icon` |
+| `home_color`, `away_color` | Farben, Standard Grün und Blau |
+| `style`, `size` | `solid` für die farbige Karte, `small`, `large` oder Prozent |
+| `popup` | `style`, `width` und `cards` für weitere Karten unter dem Inhalt |
+
+Notizen gibt es nur für Personen und nur mit der Integration Notizboard. Ohne sie fehlen Symbol und Abschnitt. Die Adresse steht nur da, wenn das Handy sie meldet. In der Home-Assistant-App heißt der Sensor „Geocoded Location“ und muss dort eingeschaltet sein.
+
+```yaml
+type: custom:tafel-person
+entity: person.lars
+icon: mdi:face-man
+devices:
+  - device_tracker.handy_lars
+  - device_tracker.autoschluessel
+hours: 12
+```
 
 ## Querstapel: `custom:tafel-querstapel`
 
