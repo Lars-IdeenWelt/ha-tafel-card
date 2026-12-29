@@ -173,7 +173,8 @@ Alle Lichter mit Regler, die eingeschalteten oben. Neue Lichter kommen von selbs
 |---|---|
 | `exclude` | Lichter, die fehlen sollen. Sie zählen auch nicht mit |
 | `area` | Nur dieser Bereich |
-| `size` | `small`, `medium`, `large` oder 50 bis 200 (Prozent). Bei `small` entfällt die Zeile „Vor 5 Minuten“ |
+| `size` | `small`, `medium`, `large` oder 50 bis 200 (Prozent) |
+| `last_changed` | `true` oder `false`: Zeile „Vor 5 Minuten“ zeigen. Ohne Angabe fehlt sie nur bei `small` und unter 90 Prozent |
 | `columns` | `2`: zwei nebeneinander |
 | `show_off` | `false`: ausgeschaltete ausblenden |
 | `style` | `solid`: farbige Karten |

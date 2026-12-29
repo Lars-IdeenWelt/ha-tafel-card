@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.9.0";
+const VERSION = "0.9.1";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -798,6 +798,8 @@ class TafelPopup extends HTMLElement {
 }
 
 /** „small“, „medium“, „large“ oder Prozent. */
+/** Zeigt die Lichterliste, seit wann ein Licht an oder aus ist? Ohne Angabe nur, wenn die Zeilen groß genug sind. */
+const showsSince = (c) => (typeof c.last_changed === "boolean" ? c.last_changed : sizeOf(c.size) >= 0.9);
 const sizeOf = (v) => ({ small: 0.78, medium: 1, large: 1.3 })[v] || Math.min(2, Math.max(0.5, (Number(v) || 100) / 100));
 
 /* ---------- Button (Sub-Button und Raum) ---------- */
@@ -1462,9 +1464,7 @@ class TafelLichter extends TafelListe {
   _cardConfig(id) {
     const c = this._config;
     const { color, ...card } = suggestCard(this._hass, id, true);
-    // Klein passt nur ohne zweite Zeile.
-    const small = sizeOf(c.size) < 0.9;
-    return { ...card, ...(c.style === "solid" ? { color } : {}), secondary: small ? "none" : "last_changed", slider: true };
+    return { ...card, ...(c.style === "solid" ? { color } : {}), secondary: showsSince(c) ? "last_changed" : "none", slider: true };
   }
 }
 
@@ -3473,6 +3473,9 @@ const EDITOR_STYLE = `
   .row .sym { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; flex: none; background: var(--secondary-background-color); }
   .row .txt { flex: 1; min-width: 0; }
   .row b, .row span { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .eye .sym { border-radius: 50%; } .eye .sym.on { background: #ffd54f; color: #15181c; } .eye .txt span[hidden] { display: none; } .eye b { white-space: normal; overflow-wrap: anywhere; }
+  .eye .look { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 14%, transparent); }
+  .eye.gone .look { color: var(--error-color); background: color-mix(in srgb, var(--error-color) 14%, transparent); } .eye.gone .sym { opacity: .45; } .eye.gone .txt { opacity: .7; }
   .row b { font-weight: 500; } .row .txt span { font-size: 14px; color: var(--secondary-text-color); }
   .row.on { background: color-mix(in srgb, var(--primary-color) 14%, transparent); }
   .row.on .end { color: var(--primary-color); }
@@ -4037,6 +4040,28 @@ class TafelEditor extends HTMLElement {
     return this._row(icon, title, out ? `${all.length - out} von ${all.length}, ${out} ausgeblendet` : `Alle ${all.length}`, () => this._go("members", { path, kind, title }));
   }
 
+  /** Zeile mit Auge: Ein Tipp blendet das Gerät aus oder wieder ein. */
+  _eyeRow(id, label, shown, change) {
+    const on = isActive("lights", this._hass.states[id]);
+    const sub = txt("span", "", "Ausgeblendet");
+    const eye = ico("mdi:eye");
+    const el = h("button", "row eye", h("span", `sym ${on ? "on" : ""}`, ico(on ? "mdi:lightbulb" : "mdi:lightbulb-off-outline")), h("span", "txt", txt("b", "", label), sub), h("span", "look", eye));
+    const draw = () => {
+      el.classList.toggle("gone", !shown);
+      el.setAttribute("aria-pressed", String(shown));
+      sub.hidden = shown;
+      eye.setAttribute("icon", shown ? "mdi:eye" : "mdi:eye-off");
+      eye.icon = shown ? "mdi:eye" : "mdi:eye-off";
+    };
+    draw();
+    el.addEventListener("click", () => {
+      shown = !shown;
+      draw();
+      change(shown);
+    });
+    return el;
+  }
+
   _page_members({ path, kind, title }) {
     const c = this._get(path);
     const hass = this._hass;
@@ -4046,15 +4071,17 @@ class TafelEditor extends HTMLElement {
     return {
       title,
       content: [
-        txt("p", "hint", "Häkchen weg: steht nicht in der Liste und zählt nicht mit. Neue Geräte sind von selbst dabei."),
+        txt("p", "hint", kind === "lights" ? "Tippe auf ein Licht, um es auszublenden. Es steht dann nicht in der Liste und zählt nicht mit. Neue Lichter sind von selbst dabei." : "Häkchen weg: steht nicht in der Liste und zählt nicht mit. Neue Geräte sind von selbst dabei."),
         ...ids.map((id) => {
           const area = (hass.areas || {})[areaOf(hass, id)];
           const name = entityName(hass, id);
           const label = area && !name.toLowerCase().includes(area.name.toLowerCase()) ? `${name} (${area.name})` : name;
-          const box = this._check(label, !out.includes(id), (on) => {
+          const change = (on) => {
             const now = list(this._get([...path, "exclude"]));
             save(on ? now.filter((x) => x !== id) : [...now, id]);
-          });
+          };
+          if (kind === "lights") return this._eyeRow(id, label, !out.includes(id), change);
+          const box = this._check(label, !out.includes(id), change);
           if (kind !== "windows") return box;
           const more = h("button", "icon", ico("mdi:tune"));
           more.setAttribute("aria-label", `${name} einstellen`);
@@ -4082,14 +4109,16 @@ class TafelEditor extends HTMLElement {
       title: "Lichterliste",
       back: this._untouched(path),
       content: [
+        this._membersRow(path, "lights", "mdi:lightbulb-group", "Welche Lichter?"),
         this._listPreview(path),
         txt("p", "hint", "Zeigt alle Lichter mit Regler, die eingeschalteten oben."),
-        this._membersRow(path, "lights", "mdi:lightbulb-group", "Welche Lichter?"),
         ...this._sizePick("Größe der Buttons", path, "size"),
         txt("h3", "", "Nebeneinander"),
         this._segment([[undefined, "1"], [2, "2"]], Number(c.columns) === 2 ? 2 : undefined, (v) => this._set([...path, "columns"], v)),
         ...this._listStyle(path),
-        this._check("Ausgeschaltete Lichter zeigen", c.show_off !== false, (on) => this._set([...path, "show_off"], on ? undefined : false)),
+        txt("h3", "", "Anzeigen"),
+        this._check("Letzte Aktivität", showsSince(c), (on) => this._set([...path, "last_changed"], on)),
+        this._check("Ausgeschaltete Lichter", c.show_off !== false, (on) => this._set([...path, "show_off"], on ? undefined : false)),
         this._form([{ name: "area", selector: { area: {} } }], c, (v) => this._set(path, v, false)),
         path.length > 0 && this._widthAndPlace(path),
       ],
