@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.8.0";
+const VERSION = "0.9.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -74,6 +74,7 @@ const LIGHTS = "custom:tafel-lichter";
 const WINDOWS = "custom:tafel-fenster";
 const HEATING = "custom:tafel-heizung";
 const PERSON = "custom:tafel-person";
+const NOTICES = "custom:tafel-meldungen";
 const ORANGE = "#e65100";
 const GREEN = "#2e7d32";
 /** Was sich zählen lässt. text steht unter dem Namen, say liest ein Vorleseprogramm vor. */
@@ -2369,6 +2370,459 @@ class TafelStandort extends HTMLElement {
   }
 }
 
+/* ---------- Meldeleiste ---------- */
+
+const MINUTE = 60000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** Zustände, in denen eine Maschine nicht läuft. Alles andere gilt als „läuft“, solange nichts eingestellt ist. */
+const IDLE = ("off power_off poweroff power_fail none idle ready initial initializing standby sleep end ended finish finished done complete completed running_end cleaning_is_done " +
+  "cooling_done error fault cancel cancelled canceled aborted stop stopped inactive not_running reserved reservation scheduled delay delayed delayed_start delay_start " +
+  "aus bereit beendet fertig fehler abgebrochen geplant false").split(" ");
+const slug = (state) => String(state).trim().toLowerCase().replace(/[\s-]+/g, "_");
+const isRunning = (item, state) => (list(item.running).length ? list(item.running).includes(state) : !IDLE.includes(slug(state)) && !(state !== "" && !Number.isNaN(Number(state)) && Number(state) <= 0));
+const isPaused = (state) => /^(pause|paused|pausiert)$/.test(slug(state));
+
+const NOTICE = {
+  machine: { label: "Maschine", sub: "Waschmaschine, Trockner, Geschirrspüler", icon: "mdi:washing-machine" },
+  batteries: { label: "Leere Batterien", sub: "Aus der Erweiterung Batterien", icon: "mdi:battery-alert", color: RED },
+  silent: { label: "Sensor meldet sich nicht", sub: "Zum Beispiel seit einem Tag", icon: "mdi:access-point-off", color: ORANGE },
+  mail: { label: "Post", sub: "Kontakt am Briefkasten", icon: "mdi:mailbox-up", color: YELLOW },
+  custom: { label: "Eigene Meldung", sub: "Wenn ein Gerät einen bestimmten Zustand hat", icon: "mdi:bell", color: BLUE },
+};
+const machineIcon = (name) => (/sp(ü|ue)l|dish/i.test(name) ? "mdi:dishwasher" : /trockn|dry/i.test(name) ? "mdi:tumble-dryer" : "mdi:washing-machine");
+const noticeName = (hass, x) => x.name || (x.type === "mail" ? "Post ist da" : x.entity ? entityName(hass, x.entity) : NOTICE[x.type] ? NOTICE[x.type].label : "Meldung");
+
+/** 85 Minuten → „1 Std. 25 Min.“ */
+function durationText(ms) {
+  const min = Math.max(1, Math.ceil(ms / MINUTE - 0.01));
+  const [h, m] = [Math.floor(min / 60), min % 60];
+  return [h && `${h} Std.`, m && `${m} Min.`].filter(Boolean).join(" ");
+}
+/** Zeitpunkt des Endes, egal ob das Gerät Minuten, „1:25:00“ oder Datum und Uhrzeit meldet. */
+function endOf(st) {
+  if (!st || OFFLINE.includes(st.state)) return undefined;
+  const text = st.state.trim();
+  const from = new Date(st.last_changed).getTime();
+  if (text !== "" && !Number.isNaN(Number(text))) {
+    const unit = { d: DAY, h: HOUR, std: HOUR, s: 1000, sec: 1000, ms: 1 }[String(st.attributes.unit_of_measurement || "min").toLowerCase().replace(".", "")] || MINUTE;
+    return Number(text) > 0 ? from + Number(text) * unit : undefined;
+  }
+  const clock = text.match(/^(\d+):(\d\d)(?::(\d\d))?$/);
+  if (clock) {
+    const ms = clock[1] * HOUR + clock[2] * MINUTE + (clock[3] || 0) * 1000;
+    return ms ? from + ms : undefined;
+  }
+  const end = /^\d{4}-\d\d-\d\d/.test(text) ? new Date(text).getTime() : NaN;
+  return Number.isNaN(end) ? undefined : end;
+}
+const clockText = (t) => {
+  const at = new Date(t);
+  const day = at.toDateString() === new Date().toDateString() ? "" : `${at.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" })}, `;
+  return `${day}${at.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr`;
+};
+const spanText = (ms) => {
+  const [one, many, size] = [["Tag", "Tagen", DAY], ["Stunde", "Stunden", HOUR], ["Minute", "Minuten", MINUTE]].find(([, , n]) => ms >= n) || ["Minute", "Minuten", MINUTE];
+  const n = Math.max(1, Math.floor(ms / size));
+  return `${n} ${n === 1 ? one : many}`;
+};
+
+/** Sensor der Integration Batterien. Er kennt Name, Typ und Anzahl und weiß, was leer ist. */
+const batterySensor = (hass) => {
+  const id = Object.keys(hass.states).find((x) => x.startsWith("sensor.") && Array.isArray(hass.states[x].attributes.batteries) && ((hass.entities || {})[x] || {}).platform === "batterien");
+  return id && hass.states[id];
+};
+function emptyBatteries(hass) {
+  const st = batterySensor(hass);
+  if (!st) return { rows: [], shopping: {} };
+  const level = (b) => {
+    const x = hass.states[b.entity_id];
+    return x && isNumeric(x) ? Number(x.state) : 0;
+  };
+  // Zwei Geräte können gleich heißen. Dann ist das mit dem niedrigeren Stand gemeint.
+  const pool = st.attributes.batteries.filter((b) => !b.hidden).sort((a, b) => level(a) - level(b));
+  const rows = list(st.attributes.devices).map((name) => {
+    const i = pool.findIndex((b) => b.name === name);
+    return i < 0 ? { name } : pool.splice(i, 1)[0];
+  });
+  return { rows, shopping: st.attributes.shopping || {} };
+}
+const batteryText = (b) => (b.type ? `${b.quantity || 1}× ${b.type}` : "");
+
+/** Geräte, deren Meldungen überwacht werden: alle mit Batterie, die in der Erweiterung ausgewählt sind. Handys schlafen oft und bleiben draußen. */
+const watchedSensors = (hass) => {
+  const st = batterySensor(hass);
+  return (st ? st.attributes.batteries : []).filter((b) => !b.hidden && hass.states[b.entity_id] && ((hass.entities || {})[b.entity_id] || {}).platform !== "mobile_app");
+};
+// Diese Werte ändern sich ständig. Bleiben sie einen Tag stehen, ist der Sensor weg.
+const LIVELY = ["temperature", "humidity", "illuminance", "atmospheric_pressure", "pressure", "carbon_dioxide", "moisture", "signal_strength", "power", "voltage"];
+const heard = new Map();
+
+/**
+ * Seit wann schweigt ein Sensor? Nicht erreichbar zählt immer. Ist er erreichbar, zählt die letzte Meldung,
+ * aber nur bei Geräten mit Messwerten: Ein Fensterkontakt ist auch dann still, wenn nur niemand das Fenster öffnet.
+ */
+function silentSince(hass, b) {
+  const group = [...new Set([b.entity_id, ...siblings(hass, b.entity_id)])].map((id) => hass.states[id]).filter((st) => !["button", "event", "update", "scene"].includes(domainOf(st.entity_id)));
+  const time = (st, key) => new Date(st[key] || st.last_changed).getTime();
+  if (group.every((st) => OFFLINE.includes(st.state))) return Math.max(...group.map((st) => time(st, "last_changed")));
+  const seen = group.find((st) => /last_seen|zuletzt_gesehen/.test(st.entity_id) && !Number.isNaN(new Date(st.state).getTime()));
+  if (seen) return new Date(seen.state).getTime();
+  if (!group.some((st) => domainOf(st.entity_id) === "sensor" && LIVELY.includes(st.attributes.device_class) && !OFFLINE.includes(st.state))) return undefined;
+  return Math.max(...group.map((st) => Math.max(time(st, "last_updated"), heard.get(st.entity_id) || 0)));
+}
+/** Die Oberfläche erfährt nur Änderungen. Ob ein gleicher Wert erneut kam, steht in last_reported. */
+async function askHeard(hass, b) {
+  const ids = [b.entity_id, ...siblings(hass, b.entity_id)].filter((id) => domainOf(id) === "sensor" && LIVELY.includes(hass.states[id].attributes.device_class));
+  await Promise.all(ids.slice(0, 4).map((id) => hass.callApi("GET", `states/${id}`).then((st) => heard.set(id, new Date(st.last_reported || st.last_updated).getTime()), () => {})));
+}
+
+const NOTICE_STYLE = `
+  .all { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .n { grid-column: 1 / -1; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(8px * var(--s, 1)); align-content: start; }
+  .n.half { grid-column: auto; }
+  .card.n, :host([glass]) .card.n { padding: calc(10px * var(--s, 1)) 12px; }
+  .n .main { width: 100%; gap: 11px; } .n .top { gap: 6px; }
+  .n .main > ha-icon { width: calc(44px * var(--s, 1)); height: calc(44px * var(--s, 1)); border-radius: 50%; display: grid; place-items: center; --mdc-icon-size: calc(25px * var(--s, 1)); background: var(--chip); color: var(--chip-text); }
+  .n .big { display: block; font-size: calc(17px * var(--s, 1)); font-weight: 700; line-height: 1.25; }
+  .n .name { font-size: calc(17px * var(--s, 1)); font-weight: 700; white-space: normal; overflow-wrap: anywhere; } .n .sub { font-size: calc(14px * var(--s, 1)); white-space: normal; }
+  .n.machine .name { font-size: calc(14px * var(--s, 1)); font-weight: 500; }
+  .tick { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, currentColor 14%, transparent); } .tick ha-icon { --mdc-icon-size: 24px; }
+  .way { height: 7px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, currentColor 15%, transparent); } .way i { display: block; height: 100%; border-radius: 4px; background: var(--chip); transition: width .4s; }
+  .low { display: flex; align-items: center; gap: 6px; } .foot { flex: 1; min-width: 0; font-size: calc(14px * var(--s, 1)); }
+  .half .main { gap: 8px; } .half .main > ha-icon { width: calc(38px * var(--s, 1)); height: calc(38px * var(--s, 1)); --mdc-icon-size: calc(22px * var(--s, 1)); }
+  .half .big { font-size: calc(16px * var(--s, 1)); letter-spacing: -.2px; }
+  .calm { grid-column: 1 / -1; margin: 0; padding: 16px; text-align: center; border-radius: 18px; border: 2px dashed var(--divider-color, #ccc); color: var(--secondary-text-color, #555); }
+  .go { flex: none; opacity: .7; }
+`;
+
+class TafelMeldungen extends HTMLElement {
+  static getConfigElement() {
+    return document.createElement("tafel-meldungen-editor");
+  }
+
+  static getStubConfig() {
+    return { items: [{ type: "batteries" }, { type: "silent" }] };
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    // Home Assistant lässt die Karte damit auch dann mitlaufen, wenn sie gerade nicht zu sehen ist.
+    this.connectedWhileHidden = true;
+    this._past = {};
+    this._done = {};
+  }
+
+  setConfig(config) {
+    if (!config || (config.items && !Array.isArray(config.items))) throw new Error("items muss eine Liste sein");
+    this._config = config;
+    this._items = list(config.items).filter((x) => x && typeof x === "object");
+    this.toggleAttribute("glass", config.style !== "solid");
+    this.style.setProperty("--s", sizeOf(config.size));
+    this._key = undefined;
+    const style = document.createElement("style");
+    style.textContent = STYLE + NOTICE_STYLE;
+    this._box = h("div", "all");
+    this.shadowRoot.replaceChildren(style, this._box);
+    if (this._hass) this._start();
+  }
+
+  getCardSize() {
+    return 2;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  set preview(v) {
+    this._preview = !!v;
+    if (this._hass && this._config) this._update();
+  }
+
+  get preview() {
+    return this._preview;
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set hass(hass) {
+    const old = this._hass;
+    this._hass = hass;
+    if (!this._config) return;
+    if (!old) return this._start();
+    if (old.states === hass.states) return;
+    this._items.forEach((x) => this._watched(x).some((id) => old.states[id] !== hass.states[id]) && this._load(x));
+    this._update();
+    if (this._popup && !this._popup._closed) this._popup.update();
+  }
+
+  connectedCallback() {
+    this._clock = setInterval(() => this._tick(), 15000);
+    if (this._hass && this._config) this._start();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._clock);
+    Object.values(this._wait || {}).forEach(clearTimeout);
+    if (this._unsub) this._unsub.then((off) => off && off(), () => {});
+    this._unsub = undefined;
+    if (this._popup) this._popup.close();
+    this._popup = undefined;
+  }
+
+  _start() {
+    if (!this.isConnected) return this._update();
+    this._items.forEach((x) => this._load(x));
+    if (!this._unsub && this._hass.connection) {
+      // Weggetippte Meldungen liegen beim Benutzer in Home Assistant, damit sie auf allen seinen Geräten weg sind.
+      this._unsub = this._hass.connection.subscribeMessage((msg) => {
+        this._done = (msg && msg.value) || {};
+        this._update();
+      }, { type: "frontend/subscribe_user_data", key: "tafel_meldungen" });
+      this._unsub.catch(() => {});
+    }
+    this._listen();
+    this._update();
+  }
+
+  _tick() {
+    if (!this._hass || !this._config) return;
+    this._listen();
+    this._update();
+  }
+
+  /* --- Verlauf: Was war zuletzt? So weiß jedes Handy Bescheid, auch wenn es gerade erst geöffnet wurde. --- */
+
+  _watched(x) {
+    return x.type === "machine" || x.type === "mail" ? [x.entity, x.door].filter((id) => id && this._hass.states[id]) : [];
+  }
+
+  _load(x) {
+    const ids = this._watched(x);
+    if (!x.entity || !ids.includes(x.entity) || !this.isConnected) return;
+    // Ein Wechsel steht erst nach ein paar Sekunden im Verlauf. Bis dahin zählt der Stand von jetzt.
+    this._wait = this._wait || {};
+    clearTimeout(this._wait[x.entity]);
+    const run = () => {
+      const start = new Date(Date.now() - (x.type === "mail" ? 7 : 2) * DAY).toISOString();
+      this._hass
+        .callWS({ type: "history/history_during_period", start_time: start, entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false })
+        .then((all) => {
+          this._past[x.entity] = Object.fromEntries(ids.map((id) => [id, list(all[id]).map((e) => [e.s, (e.lc || e.lu) * 1000])]));
+          this._update();
+        }, () => {});
+    };
+    if (!this._past[x.entity]) run();
+    this._wait[x.entity] = setTimeout(run, 7000);
+  }
+
+  /** Alle Zustände samt dem von jetzt, ohne Ausfälle dazwischen. */
+  _trail(x, id) {
+    const st = id && this._hass.states[id];
+    if (!st) return [];
+    this._live = this._live || {};
+    const live = (this._live[id] = this._live[id] || []);
+    const now = [st.state, new Date(st.last_changed).getTime()];
+    if (!live.length || live[live.length - 1][0] !== now[0] || live[live.length - 1][1] !== now[1]) live.push(now);
+    const past = ((this._past[x.entity] || {})[id] || []).filter(([, t]) => t < live[0][1]);
+    return [...past, ...live]
+      .filter(([state]) => !OFFLINE.includes(state) && state !== "")
+      .filter(([state], i, all) => !i || all[i - 1][0] !== state);
+  }
+
+  /** Letzter Zeitpunkt, zu dem die Tür aufging. */
+  _opened(x) {
+    const hits = this._trail(x, x.door).filter(([state]) => ["on", "open", "opened"].includes(slug(state)));
+    return hits.length ? hits[hits.length - 1][1] : 0;
+  }
+
+  /* --- Meldungen --- */
+
+  _notice(x) {
+    const hass = this._hass;
+    const now = Date.now();
+    const base = { x, key: `${x.type}:${x.entity || ""}`, icon: x.icon || (NOTICE[x.type] || NOTICE.custom).icon, color: x.color || (NOTICE[x.type] || NOTICE.custom).color, name: noticeName(hass, x) };
+    const st = x.entity && hass.states[x.entity];
+
+    if (x.type === "machine") {
+      if (!st) return undefined;
+      const trail = this._trail(x, x.entity);
+      if (!trail.length) return undefined;
+      let i = trail.length - 1;
+      const [state] = trail[i];
+      base.icon = x.icon || machineIcon(base.name);
+      if (isRunning(x, state)) {
+        while (i > 0 && isRunning(x, trail[i - 1][0])) i -= 1;
+        const start = trail[i][1];
+        const end = endOf(hass.states[x.time]);
+        const paused = isPaused(state);
+        const left = end && end - now;
+        return {
+          ...base, half: true, tap: x.entity, color: x.color || (paused ? GREY : BLUE),
+          big: paused ? "Pause" : left > 0 ? durationText(left) : left > -10 * MINUTE ? "Gleich fertig" : "Läuft",
+          foot: left > 0 && !paused ? `Fertig um ${clockText(end)}` : left > 0 ? `Noch ${durationText(left)}` : `Seit ${clockText(start)}`,
+          part: left > 0 && end > start ? Math.min(100, Math.max(3, ((now - start) / (end - start)) * 100)) : undefined,
+        };
+      }
+      // Fertig ist nur, was vorher wirklich lief. „Beendet“ allein bleibt bei manchen Geräten ewig stehen.
+      while (i > 0 && !isRunning(x, trail[i - 1][0])) i -= 1;
+      if (!i) return undefined;
+      const at = trail[i][1];
+      // Die Tür kann schon auf sein, bevor das Gerät „fertig“ meldet: Manche fragen nur alle paar Minuten nach.
+      let from = i - 1;
+      while (from > 0 && isRunning(x, trail[from - 1][0])) from -= 1;
+      const early = Math.max(at - 5 * MINUTE, trail[from][1]);
+      const door = this._trail(x, x.door).pop();
+      if (now - at > 2 * DAY || this._opened(x) > early || (door && ["on", "open", "opened"].includes(slug(door[0]))) || (this._done[base.key] || 0) >= at) return undefined;
+      const wrong = /error|fault|fehler/.test(slug(state));
+      return { ...base, half: true, tap: x.entity, color: wrong ? RED : GREEN, big: wrong ? "Fehler" : "Fertig", foot: `Seit ${spanText(now - at)}`, part: wrong ? undefined : 100, tick: at };
+    }
+
+    if (x.type === "mail") {
+      if (!st) return undefined;
+      const from = Math.max(this._opened(x), this._done[base.key] || 0);
+      const hit = this._trail(x, x.entity).find(([state, t]) => ["on", "open", "opened"].includes(slug(state)) && t > from);
+      return hit && { ...base, sub: `Seit ${clockText(hit[1])}`, tick: now };
+    }
+
+    if (x.type === "batteries") {
+      const { rows, shopping } = emptyBatteries(hass);
+      if (!rows.length) return undefined;
+      const buy = Object.entries(shopping).map(([type, n]) => `${n}× ${type}`).join(", ");
+      const one = rows.length === 1;
+      return { ...base, name: one ? rows[0].name : `${rows.length} Batterien leer`, sub: one ? `Batterie leer${batteryText(rows[0]) ? `: ${batteryText(rows[0])}` : ""}` : buy, open: () => [
+        ...rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: "mdi:battery-alert", color: base.color, name: b.name, secondary: { text: batteryText(b) || "Typ unbekannt" },
+          ...(b.entity_id && !b.entity_id.startsWith("binary_sensor.") ? { value: { entity: b.entity_id } } : {}), tap_action: b.entity_id ? { action: "more-info", entity: b.entity_id } : { action: "none" } })),
+        ...(buy ? [{ type: "custom:tafel-card", style: "glass", icon: "mdi:cart", name: "Einkaufen", secondary: { text: buy }, tap_action: { action: "none" } }] : []),
+      ] };
+    }
+
+    if (x.type === "silent") {
+      const limit = (Number(x.hours) || 24) * HOUR;
+      const rows = watchedSensors(hass).filter((b) => !list(x.exclude).includes(b.entity_id)).map((b) => ({ ...b, since: silentSince(hass, b) })).filter((b) => b.since && now - b.since >= limit && (!this._asked || this._asked.has(b.entity_id) || !this._doubt(b)))
+        .sort((a, b) => a.since - b.since);
+      if (!rows.length) return undefined;
+      const one = rows.length === 1;
+      return { ...base, name: one ? rows[0].name : `${rows.length} Sensoren melden sich nicht`, sub: one ? `Meldet sich seit ${spanText(now - rows[0].since)} nicht` : rows.map((b) => b.name).join(", "), open: () =>
+        rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: "mdi:access-point-off", color: base.color, name: b.name, secondary: { text: `Letzte Meldung vor ${spanText(Date.now() - b.since)}` }, tap_action: { action: "more-info", entity: b.entity_id } })) };
+    }
+
+    if (!st || OFFLINE.includes(st.state)) return undefined;
+    const since = new Date(st.last_changed).getTime();
+    const wanted = list(x.state).length ? list(x.state) : ["on"];
+    if (!wanted.map(String).includes(st.state) || now - since < (Number(x.minutes) || 0) * MINUTE || (this._done[base.key] || 0) >= since) return undefined;
+    return { ...base, tap: x.entity, sub: x.text || `${resolveText(hass, { entity: x.entity })} seit ${spanText(now - since)}`, tick: x.tick ? since : undefined };
+  }
+
+  /* --- Sensoren, die sich nicht melden --- */
+
+  /** Erreichbar, aber ohne neuen Wert: erst nachfragen, bevor eine Meldung erscheint. */
+  _doubt(b) {
+    return [b.entity_id, ...siblings(this._hass, b.entity_id)].some((id) => !OFFLINE.includes(this._hass.states[id].state));
+  }
+
+  _listen() {
+    const x = this._items.find((i) => i.type === "silent");
+    if (!x || this._asking || Date.now() - (this._askedAt || 0) < 10 * MINUTE) return;
+    this._asking = true;
+    this._askedAt = Date.now();
+    this._asked = this._asked || new Set();
+    const limit = Math.min(...this._items.filter((i) => i.type === "silent").map((i) => Number(i.hours) || 24)) * HOUR;
+    const late = watchedSensors(this._hass).filter((b) => {
+      const since = silentSince(this._hass, b);
+      return since && Date.now() - since >= limit && this._doubt(b);
+    });
+    Promise.all(late.map((b) => askHeard(this._hass, b).then(() => this._asked.add(b.entity_id)))).finally(() => {
+      this._asking = false;
+      this._update();
+    });
+  }
+
+  /* --- Zeichnen --- */
+
+  _dismiss(n) {
+    this._done = { ...this._done, [n.key]: n.tick };
+    this._update();
+    this._hass.callWS({ type: "frontend/set_user_data", key: "tafel_meldungen", value: this._done }).catch((e) => console.error("tafel-card:", e));
+  }
+
+  _tap(n, card) {
+    if (this.preview) return;
+    if (!n.open) return n.tap && fire(this, "hass-more-info", { entityId: n.tap });
+    this._popup = TafelPopup.open(this, { config: { style: "glass", cards: n.open() }, source: card, title: n.name, icon: n.icon, color: () => n.color });
+  }
+
+  _update() {
+    const hass = this._hass;
+    if (!hass || !this._box) return;
+    const found = this._items.map((x) => this._notice(x)).filter(Boolean);
+    // Maschinen stehen zu zweit nebeneinander. Bleibt eine übrig, bekommt sie die ganze Breite.
+    const pairs = found.filter((n) => n.half);
+    if (pairs.length % 2) pairs[pairs.length - 1].half = false;
+    const key = JSON.stringify(found.map((n) => [n.key, n.name, n.icon, n.color, n.big, n.sub, n.foot, n.half, n.part && Math.round(n.part), !!n.tick]));
+    if (key !== this._key) {
+      this._key = key;
+      const glass = this.hasAttribute("glass");
+      const cards = [...pairs, ...found.filter((n) => !pairs.includes(n))].map((n) => {
+        const big = h("span", "big");
+        const name = h("span", "name");
+        const sub = h("span", "sub");
+        setText(name, n.name);
+        setText(big, n.big || "");
+        setText(sub, n.sub || "");
+        const main = h("button", "main press", ico(n.icon), h("span", "text", name, big, sub));
+        const top = h("div", "top", main);
+        const low = h("div", "low");
+        if (n.open) top.append(h("span", "go", ico("mdi:chevron-right")));
+        if (n.tick) {
+          const tick = h("button", "tick press", ico("mdi:check"));
+          tick.setAttribute("aria-label", `${n.name}: erledigt`);
+          tick.addEventListener("click", (e) => (e.stopPropagation(), !this.preview && this._dismiss(n)));
+          // Zu zweit ist oben kein Platz mehr, dann rückt der Haken nach unten.
+          (n.half ? low : top).append(tick);
+        }
+        const card = h("div", `card n ${n.half ? "half" : ""} ${n.x.type === "machine" ? "machine" : ""}`, top);
+        if (n.part !== undefined) {
+          const bar = h("i");
+          bar.style.width = `${n.part}%`;
+          card.append(h("div", "way", bar));
+        }
+        if (n.foot) {
+          const foot = h("span", "foot");
+          foot.textContent = n.foot;
+          low.prepend(foot);
+        }
+        if (low.childElementCount) card.append(low);
+        card.style.setProperty("--chip", glass ? cssColor(n.color) : "color-mix(in srgb, currentColor 22%, transparent)");
+        card.style.setProperty("--chip-text", glass ? textOn(n.color, this) : "inherit");
+        if (!glass) Object.assign(card.style, { backgroundColor: cssColor(n.color), color: textOn(n.color, this) });
+        else card.style.color = "var(--primary-text-color, #15181c)";
+        bindPress(main, () => this._tap(n, card), () => n.tap && !this.preview && fire(this, "hass-more-info", { entityId: n.tap }));
+        return card;
+      });
+      if (!cards.length) {
+        const calm = h("p", "calm");
+        calm.textContent = this._items.length ? "Meldeleiste: gerade ist nichts los" : "Meldeleiste: noch nichts ausgewählt";
+        cards.push(calm);
+      }
+      this._box.replaceChildren(...cards);
+    }
+    // Nichts los: Die Karte verschwindet samt Abstand. Beim Bearbeiten bleibt sie sichtbar.
+    const hide = !found.length && !this.preview;
+    if (hide !== this.hidden || this._shown === undefined) {
+      this._shown = !hide;
+      this.hidden = hide;
+      this.style.display = hide ? "none" : "";
+      fire(this, "card-visibility-changed", { value: !hide });
+    }
+  }
+}
+
 /* ---------- Querstapel ---------- */
 
 /** Mehrere Karten nebeneinander. Was nicht in die Zeile passt, rutscht in die nächste. */
@@ -2754,7 +3208,7 @@ function glassy(card) {
   return { ...rest, style: "glass", ...(subs.length ? { sub_buttons: subs } : {}) };
 }
 const STACK = "custom:tafel-querstapel";
-const isList = (c) => [LIGHTS, WINDOWS, HEATING, PERSON].includes(c.type);
+const isList = (c) => [LIGHTS, WINDOWS, HEATING, PERSON, NOTICES].includes(c.type);
 const isOwnCard = (c) => ["custom:tafel-card", STACK].includes(c.type) || isList(c);
 /** Aussehen setzen, bei Querstapeln samt Inhalt. */
 function restyle(c, style) {
@@ -2889,7 +3343,7 @@ const LABELS = {
   sub_buttons: "Sub-Buttons", expand_buttons: "Buttons zum Aufklappen", sub_button_layout: "Platz der Sub-Buttons",
   tap_action: "Antippen", hold_action: "Lange drücken", rooms: "Räume", active_color: "Farbe bei Licht an",
   opacity: "Deckkraft", blur: "Unschärfe dahinter", fixed: "Fest am unteren Rand",
-  area: "Nur dieser Raum (leer = ganzes Haus)", count_area: "In welchem Raum zählen? (leer = ganzes Haus)", size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", address: "Sensor für die Adresse (leer = automatisch)", templates: "Vorlagen", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
+  area: "Nur dieser Raum (leer = ganzes Haus)", count_area: "In welchem Raum zählen? (leer = ganzes Haus)", size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", address: "Sensor für die Adresse (leer = automatisch)", templates: "Vorlagen", hours: "Melden nach", minutes: "Erst nach", text: "Text (leer = automatisch)", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
 };
 const field = (label, selector) => ({ label, selector });
 const RULE_FIELDS = {
@@ -2991,6 +3445,7 @@ const KINDS = {
   heating: ["Heizung", "Temperatur, Zeitplan, Betriebsart", () => [mini("mdi:radiator", "", ORANGE), h("span", "deg", ico("mdi:minus"), txt("em", "", "21,0°"), ico("mdi:plus"))]],
   windows: ["Fenster und Türen", "Offene oben, einzeln anklickbar", () => [mini("mdi:window-open-variant", "Bad", BLUE), mini("mdi:door-open", "Balkon", BLUE), mini("mdi:window-closed-variant", "Küche")]],
   person: ["Person, Tier, Auto", "Wo ist wer? Mit Landkarte", () => [mini("mdi:face-man", "Zuhause", GREEN), mini("mdi:paw", "Unterwegs", BLUE)]],
+  notices: ["Meldeleiste", "Nur da, wenn etwas los ist", () => [mini("mdi:washing-machine", "42 Min.", BLUE), mini("mdi:mailbox-up", "Post", YELLOW), mini("mdi:battery-alert", "Leer", RED)]],
   slider: ["Regler", "Lampe, Rollo, Lautstärke", () => [mini("mdi:lightbulb", "", YELLOW), h("span", "knob")]],
 };
 
@@ -3528,7 +3983,7 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Was möchtest du anlegen?",
       content: [
-        this._kinds(["button", "stack", "bar", "person", "lights", "heating", "windows", "gauge", "separator"], (key) => {
+        this._kinds(["button", "stack", "bar", "notices", "person", "lights", "heating", "windows", "gauge", "separator"], (key) => {
           if (key === "button") return device(this._pickDevice([]));
           if (key === "gauge")
             return device({
@@ -3539,6 +3994,7 @@ class TafelEditor extends HTMLElement {
           if (key === "separator") return this._set([], { ...outer, type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" });
           if (key === "stack") return this._retype({ ...outer, type: STACK, ...TafelQuerstapel.getStubConfig() });
           if (key === "bar") return this._retype({ type: "custom:tafel-raumleiste", ...TafelRaumleiste.getStubConfig() });
+          if (key === "notices") return this._retype({ ...outer, type: NOTICES, ...TafelMeldungen.getStubConfig() });
           return this._retype({ ...outer, type: key === "person" ? PERSON : COUNTS[key].type });
         }),
       ],
@@ -3722,6 +4178,178 @@ class TafelEditor extends HTMLElement {
         ...this._sizePick("Größe", path, "size"),
         ...this._listStyle(path),
         path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  /* --- Seiten: Meldeleiste --- */
+
+  _page_notices({ path }) {
+    const c = this._get(path);
+    const at = [...path, "items"];
+    const items = list(c.items);
+    return {
+      title: "Meldeleiste",
+      back: !path.length && JSON.stringify(items) === JSON.stringify(TafelMeldungen.getStubConfig().items) && Object.keys(c).every((k) => ["type", "items", ...OUTER].includes(k)) ? this._toKinds() : undefined,
+      content: [
+        this._listPreview(path),
+        txt("p", "hint", "Ist nichts los, verschwindet die ganze Leiste. Zieh sie im Dashboard an die erste Stelle, dann steht sie immer oben."),
+        ...items.map((x, i) => this._row(x.type === "machine" ? x.icon || machineIcon(noticeName(this._hass, x)) : x.icon || (NOTICE[x.type] || NOTICE.custom).icon, noticeName(this._hass, x), x.type === "machine" ? this._doorInfo(x) : (NOTICE[x.type] || NOTICE.custom).sub, () => this._go("notice", { path: [...at, i] }))),
+        this._row("mdi:plus", "Meldung hinzufügen", "Maschine, Post, Batterie …", () => this._go("addnotice", { path: at }), { end: "" }),
+        ...this._sizePick("Größe", path, "size"),
+        ...this._listStyle(path),
+        path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  _doorInfo(x) {
+    return x.door ? "Verschwindet, wenn die Tür aufgeht" : "Noch ohne Türkontakt";
+  }
+
+  /** Geräte mit einer Restzeit, dazu gleich Status und Tür. */
+  _machines() {
+    const hass = this._hass;
+    const groups = {};
+    Object.keys(hass.states).forEach((id) => {
+      const device = ((hass.entities || {})[id] || {}).device_id;
+      if (device) (groups[device] = groups[device] || []).push(id);
+    });
+    const label = (id) => `${id} ${entityName(hass, id)}`;
+    const pick = (ids, tests) => {
+      for (const test of tests) {
+        const hit = ids.find((id) => test.test(label(id)));
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    return Object.entries(groups).flatMap(([device, ids]) => {
+      const sensors = ids.filter((id) => domainOf(id) === "sensor");
+      const time = pick(sensors.filter((id) => !/percent|prozent|filter/i.test(label(id)) && hass.states[id].attributes.unit_of_measurement !== "%"), [/remaining|verbleibend|restzeit|restlaufzeit|remain/i, /completion|finish_time|end_time|end time|endzeit/i]);
+      if (!time) return [];
+      const status = pick(sensors.filter((id) => id !== time && !/door|tür|tuer|error|fehler|energ|dry_level/i.test(label(id))), [/machine_state|machine state|job_state/i, /current_state|current_status|aktueller[ _]status|run_state|operation_state|betriebs/i, /_mode$|_modus$|(^| )mode$/i, /status|state|zustand/i]);
+      if (!status) return [];
+      const doors = ids.filter((id) => domainOf(id) === "binary_sensor");
+      const door = doors.find((id) => hass.states[id].attributes.device_class === "door") || pick(doors.filter((id) => !/lock|child/i.test(label(id))), [/door|tür|tuer/i]);
+      const reg = (hass.devices || {})[device] || {};
+      const name = reg.name_by_user || reg.name || entityName(hass, status);
+      const icon = machineIcon(name);
+      return [{ device: name, item: { type: "machine", name: { "mdi:dishwasher": "Geschirrspüler", "mdi:tumble-dryer": "Trockner" }[icon] || (/wasch|wash/i.test(name) ? "Waschmaschine" : name), icon, entity: status, time, ...(door ? { door } : {}) } }];
+    });
+  }
+
+  _page_addnotice({ path }) {
+    const have = list(this._get(path));
+    const add = (item, open = true) => {
+      this._stack.pop();
+      if (open) this._stack.push({ name: "notice", path: [...path, have.length] });
+      this._set(path, [...have, item]);
+    };
+    const machines = this._machines().filter((m) => !have.some((x) => x.entity === m.item.entity));
+    const device = (title, hint, filter, make) => () => this._go("device", { title, hint, filter, pick: (id) => (this._stack.pop(), add(make(id))) });
+    const contact = (id) => domainOf(id) === "binary_sensor" || domainOf(id) === "input_boolean";
+    return {
+      title: "Was soll sich melden?",
+      content: [
+        machines.length && txt("h3", "", "Gefundene Maschinen"),
+        ...machines.map((m) => this._row(m.item.icon, m.item.name, m.device, () => add(m.item))),
+        txt("h3", "", "Andere"),
+        !have.some((x) => x.type === "batteries") && this._row(NOTICE.batteries.icon, NOTICE.batteries.label, NOTICE.batteries.sub, () => add({ type: "batteries" })),
+        !have.some((x) => x.type === "silent") && this._row(NOTICE.silent.icon, NOTICE.silent.label, NOTICE.silent.sub, () => add({ type: "silent" })),
+        this._row(NOTICE.mail.icon, NOTICE.mail.label, NOTICE.mail.sub, device("Welcher Kontakt ist an der Klappe?", "Geht er auf, erscheint „Post ist da“.", contact, (entity) => ({ type: "mail", entity }))),
+        this._row("mdi:washing-machine", "Andere Maschine", "Selbst einen Status auswählen", device("Woran erkennt man, dass sie läuft?", "Zum Beispiel ein Sensor „Status“ oder ein Schalter.", (id) => ["sensor", "binary_sensor", "switch", "input_boolean", "input_select", "select"].includes(domainOf(id)), (entity) => ({ type: "machine", entity, name: entityName(this._hass, entity) }))),
+        this._row(NOTICE.custom.icon, NOTICE.custom.label, NOTICE.custom.sub, device("Welches Gerät?", "", undefined, (entity) => ({ type: "custom", entity, name: entityName(this._hass, entity), state: ["on"] }))),
+      ],
+    };
+  }
+
+  /** Zeile für ein Gerät, das sich austauschen und wieder entfernen lässt. */
+  _pickRow(path, key, icon, title, empty, filter) {
+    const id = (this._get(path) || {})[key];
+    return this._row(icon, title, id ? entityName(this._hass, id) : empty, () =>
+      this._go("device", { title, filter, none: undefined, pick: (entity) => (this._stack.pop(), this._set([...path, key], entity)) })
+    );
+  }
+
+  _page_notice({ path }) {
+    const x = this._get(path);
+    const hass = this._hass;
+    if (!x) return { title: "", content: [] };
+    const kind = NOTICE[x.type] ? x.type : "custom";
+    const st = x.entity && hass.states[x.entity];
+    const contact = (id) => ["binary_sensor", "input_boolean", "cover"].includes(domainOf(id));
+    const number = (key, label, fallback, max, unit) => this._form([{ name: key, selector: { number: { min: key === "minutes" ? 0 : 1, max, mode: "box", unit_of_measurement: unit } } }], { [key]: x[key] || fallback }, (v) => this._set([...path, key], v[key] === fallback ? undefined : v[key], false));
+    const states = (key, now, extra = []) => {
+      const all = [...new Set([...list(st && st.attributes.options), ...(st && ["binary_sensor", "switch", "input_boolean"].includes(domainOf(x.entity)) ? ["on", "off"] : []), ...extra, ...(st && !OFFLINE.includes(st.state) ? [st.state] : []), ...now])];
+      return all.map((v) => this._check(st && hass.formatEntityState ? hass.formatEntityState(st, v) : v, now.includes(v), (on) => {
+        const next = on ? [...now, v] : now.filter((y) => y !== v);
+        this._set([...path, key], next.length ? next : undefined);
+      }));
+    };
+    const nameForm = () => this._form(NAME_SCHEMA, x, (v) => this._set(path, v, false));
+    const remove = (key, label) => x[key] && this._delete(label, () => this._set([...path, key], undefined));
+    const more = (...rows) => {
+      const el = h("details", "", ...rows);
+      el.open = !!this._moreOpen;
+      el.addEventListener("toggle", () => (this._moreOpen = el.open));
+      return el;
+    };
+    const parts = {
+      machine: () => {
+        const now = list(x.running);
+        const auto = [...new Set([...list(st && st.attributes.options)])].filter((v) => isRunning({}, v));
+        return [
+          nameForm(),
+          this._pickRow(path, "entity", "mdi:list-status", "Status", "Bitte auswählen", undefined),
+          this._pickRow(path, "time", "mdi:timer-sand", "Restzeit", "Keine", (id) => ["sensor", "input_number", "input_datetime", "timer"].includes(domainOf(id))),
+          txt("p", "hint", "Minuten, Stunden oder Endzeit: Alles wird in Stunden und Minuten umgerechnet."),
+          this._pickRow(path, "door", "mdi:door-open", "Tür", "Noch kein Kontakt", contact),
+          txt("p", "hint", "Geht die Tür auf, verschwindet „Fertig“ von selbst. Ohne Kontakt tippst du auf den Haken."),
+          remove("door", "Tür entfernen"),
+          more(txt("summary", "", "Wann läuft sie?"), txt("p", "hint", "Meist erkennt die Leiste das selbst. Stimmt es nicht, kreuze an, was „läuft“ bedeutet."), ...states("running", now.length ? now : auto)),
+        ];
+      },
+      mail: () => [
+        nameForm(),
+        this._pickRow(path, "entity", "mdi:mailbox-open-outline", "Einwurfklappe", "Bitte auswählen", contact),
+        this._pickRow(path, "door", "mdi:mailbox-outline", "Tür zum Rausnehmen", "Kein Kontakt", contact),
+        txt("p", "hint", "Geht die Tür auf, verschwindet die Meldung von selbst. Ohne diesen Kontakt tippst du auf den Haken."),
+        remove("door", "Tür entfernen"),
+      ],
+      batteries: () => [
+        txt("p", "hint", batterySensor(hass) ? "Kommt aus deiner Erweiterung Batterien. Was als leer gilt und welche Geräte zählen, stellst du dort ein." : "Dafür brauchst du die Erweiterung Batterien. Sobald sie installiert ist, geht es von selbst."),
+      ],
+      silent: () => [
+        txt("p", "hint", batterySensor(hass) ? "Überwacht alle Geräte mit Batterie, die in deiner Erweiterung Batterien ausgewählt sind." : "Dafür brauchst du die Erweiterung Batterien. Sobald sie installiert ist, geht es von selbst."),
+        number("hours", "", 24, 720, "Std."),
+        txt("p", "hint", "Fenster- und Türkontakte sind auch dann still, wenn nur niemand sie öffnet. Bei ihnen kommt die Meldung, wenn Home Assistant sie nicht mehr erreicht."),
+        txt("h3", "", "Welche Sensoren?"),
+        ...watchedSensors(hass).map((b) => this._check(b.name, !list(x.exclude).includes(b.entity_id), (on) => {
+          const out = list(this._get([...path, "exclude"]));
+          const next = on ? out.filter((id) => id !== b.entity_id) : [...out, b.entity_id];
+          this._set([...path, "exclude"], next.length ? next : undefined, false);
+        })),
+      ],
+      custom: () => [
+        nameForm(),
+        this._pickRow(path, "entity", "mdi:devices", "Gerät", "Bitte auswählen", undefined),
+        txt("h3", "", "Melden bei"),
+        ...states("state", list(x.state).map(String)),
+        number("minutes", "", 0, 10080, "Min."),
+        this._form([{ name: "text", selector: { text: {} } }], x, (v) => this._set(path, v, false)),
+        this._check("Haken zum Wegtippen", !!x.tick, (on) => this._set([...path, "tick"], on ? true : undefined, false)),
+      ],
+    };
+    return {
+      title: noticeName(hass, x),
+      content: [
+        ...parts[kind]().flat(),
+        ...(kind === "machine" ? [] : [txt("h3", "", "Farbe"), this._dots(x.color, (v) => this._set([...path, "color"], v), "Automatisch")]),
+        ...this._move(path.slice(0, -1), path[path.length - 1], list(this._get(path.slice(0, -1))).length),
+        this._delete("Meldung entfernen", () => {
+          this._stack.pop();
+          this._set(path, undefined);
+        }),
       ],
     };
   }
@@ -4647,6 +5275,7 @@ class TafelEditor extends HTMLElement {
     if (c.type === WINDOWS) return this._page_windows({ path });
     if (c.type === HEATING) return this._page_heating({ path });
     if (c.type === PERSON) return this._page_person({ path });
+    if (c.type === NOTICES) return this._page_notices({ path });
     const slot = h("div");
     loadCardEditors().then(() => {
       const el = document.createElement("hui-card-element-editor");
@@ -4919,6 +5548,11 @@ class TafelHeizungEditor extends TafelEditor {
     return { name: "heating", path: [] };
   }
 }
+class TafelMeldungenEditor extends TafelEditor {
+  _home() {
+    return { name: "notices", path: [] };
+  }
+}
 class TafelPersonEditor extends TafelEditor {
   _home() {
     return { name: "person", path: [] };
@@ -4962,6 +5596,8 @@ define("tafel-fenster", TafelFenster);
 define("tafel-fenster-editor", TafelFensterEditor);
 define("tafel-heizung", TafelHeizung);
 define("tafel-heizung-editor", TafelHeizungEditor);
+define("tafel-meldungen", TafelMeldungen);
+define("tafel-meldungen-editor", TafelMeldungenEditor);
 define("tafel-person", TafelPerson);
 define("tafel-standort", TafelStandort);
 define("tafel-person-editor", TafelPersonEditor);
@@ -4971,7 +5607,7 @@ define("tafel-raumleiste-editor", TafelRaumleisteEditor);
 window.customCards = window.customCards || [];
 // Home Assistant sucht den Namen im Fenstertitel mit find() in dieser Liste. Die Arten ohne eigenen Eintrag
 // bekommen ihn hier, sonst stünde dort nur „-Karte anpassen“. In der Auswahl selbst erscheinen sie nicht.
-const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter", "tafel-fenster": "Tafel Fenster", "tafel-heizung": "Tafel Heizung", "tafel-person": "Tafel Person" };
+const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter", "tafel-fenster": "Tafel Fenster", "tafel-heizung": "Tafel Heizung", "tafel-person": "Tafel Person", "tafel-meldungen": "Tafel Meldeleiste" };
 Object.defineProperty(window.customCards, "find", {
   configurable: true,
   writable: true,
@@ -4984,6 +5620,6 @@ window.customCards.push({
   type: "tafel-card",
   name: "Tafel Card",
   preview: true,
-  description: "Button, Querstapel, Raumleiste, Personen, Lichterliste, Heizung, Fenster, Rundanzeige oder Trennzeile",
+  description: "Button, Querstapel, Raumleiste, Meldeleiste, Personen, Lichterliste, Heizung, Fenster, Rundanzeige oder Trennzeile",
 });
 console.info(`%c TAFEL-CARD %c ${VERSION} `, `background:${BLUE};color:#fff;font-weight:700`, `background:${YELLOW};color:#15181c`);

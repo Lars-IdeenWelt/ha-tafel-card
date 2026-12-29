@@ -217,6 +217,47 @@ Bedient die Integration [Raumheizung](https://github.com/Lars-IdeenWelt/ha-raumh
 | `tap_action` | Andere Aktion beim Antippen |
 | `size`, `style` | Wie bei der Lichterliste |
 
+## Meldeleiste: `custom:tafel-meldungen`
+
+![Meldeleiste](bilder/meldeleiste.png)
+
+Zeigt nur, was gerade los ist, und verschwindet sonst ganz. Am besten steht sie als erste Karte im Dashboard. Beim Bearbeiten bleibt sie sichtbar.
+
+| Option | Bedeutung |
+|---|---|
+| `items` | Liste der Meldungen, siehe unten |
+| `style`, `size` | `solid` für farbige Karten, `small`, `large` oder Prozent |
+
+Jede Meldung hat einen `type` und auf Wunsch `name`, `icon` und `color`:
+
+| `type` | Meldet | Optionen |
+|---|---|---|
+| `machine` | Maschine läuft, mit Restzeit, danach „Fertig“ | `entity`: Status. `time`: Restzeit in Minuten, Stunden oder als Endzeit. `door`: Türkontakt. `running`: Zustände, die „läuft“ bedeuten (sonst automatisch) |
+| `mail` | Post ist da | `entity`: Kontakt an der Einwurfklappe. `door`: Kontakt an der Tür zum Rausnehmen |
+| `batteries` | Leere Batterien | Kommt aus der Integration [Batterien](https://github.com/Lars-IdeenWelt/ha-batterien) |
+| `silent` | Sensor meldet sich nicht mehr | `hours`: ab wann, Standard `24`. `exclude`: Batterie-Sensoren, die nicht überwacht werden |
+| `custom` | Gerät hat einen bestimmten Zustand | `entity`, `state` (Liste, Standard `on`), `minutes`: erst nach dieser Zeit, `text`, `tick: true`: Haken zum Wegtippen |
+
+„Fertig“ und „Post ist da“ verschwinden, wenn die Tür (`door`) aufgeht, oder mit einem Tipp auf den Haken. Der Haken gilt für den angemeldeten Benutzer auf allen seinen Geräten, „Fertig“ verschwindet nach zwei Tagen von selbst. Beides braucht den Verlauf (`recorder`) der Geräte.
+
+`silent` überwacht die Geräte, die in der Integration Batterien ausgewählt sind. Geräte mit Messwerten wie Temperatur melden sich, wenn kein Wert mehr kommt. Fenster- und Türkontakte sind auch dann still, wenn nur niemand sie öffnet. Bei ihnen kommt die Meldung, wenn Home Assistant sie nicht mehr erreicht. Nach einem Neustart von Home Assistant beginnt die Zeit neu.
+
+```yaml
+type: custom:tafel-meldungen
+items:
+  - type: machine
+    name: Trockner
+    entity: sensor.trockner_status
+    time: sensor.trockner_restzeit
+    door: binary_sensor.trockner_tuer
+  - type: mail
+    entity: binary_sensor.briefkasten_klappe
+    door: binary_sensor.briefkasten_tuer
+  - type: batteries
+  - type: silent
+    hours: 24
+```
+
 ## Personen, Tiere, Gegenstände: `custom:tafel-person`
 
 ![Personen](bilder/personen.png)
