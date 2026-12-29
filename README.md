@@ -30,6 +30,8 @@ Im Dashboard *Karte hinzufügen*, nach „Tafel“ suchen und **Tafel Card** wä
 
 **Querstapel:** Mit dem Plus Buttons hinzufügen. Aus einem fertigen Button wird über *Weitere Buttons daneben* ein Querstapel.
 
+**Lichter, Heizung, Fenster und Türen:** Fertige Listen, für das Dashboard oder ein Pop-up. Häkchen entfernen, was nicht dabei sein soll. Der Button dazu zeigt von selbst, wie viele Lichter an, Fenster offen oder Heizungen an sind.
+
 Seltene Einstellungen stehen unter *Mehr Optionen*. Alles Weitere hier ist nur für YAML nötig.
 
 ## Karte: `custom:tafel-card`
@@ -61,14 +63,15 @@ sub_buttons:
 | `entity`, `name`, `icon` | Gerät, Name und Icon |
 | `color`, `text_color` | Grundfarbe. Die Schriftfarbe wird ohne Angabe automatisch gewählt |
 | `color_rules` | Farbregeln, siehe unten |
-| `secondary` | Statuszeile, ohne Angabe der Zustand |
+| `secondary` | Statuszeile, ohne Angabe der Zustand. `none` blendet sie aus |
 | `badge` | Kleines Feld rechts, mit eigener `color` und `color_rules` |
 | `value` | Großer Wert rechts |
 | `sub_buttons` | Buttons, siehe unten |
 | `sub_button_layout` | `inline` (rechts, Standard) oder `row` (eigene Reihe) |
 | `expand_buttons` | Buttons, die erst beim Aufklappen erscheinen |
 | `popup` | Fenster zur Karte, siehe unten |
-| `tap_action` | Antippen der Karte. Standard: Fenster öffnen oder aufklappen, falls möglich, sonst nichts |
+| `count` | Anzahl anzeigen, siehe unten |
+| `tap_action` | Antippen der Karte. Standard: Fenster öffnen oder aufklappen, falls möglich. Bei Fenster-, Tür- und anderen Meldern der Verlauf, sonst nichts |
 | `hold_action` | Lange drücken. Standard: Details öffnen |
 
 | `style` | `glass`: durchscheinend, die Farbe steckt dann in Symbol und Regler. Ohne Angabe farbig |
@@ -76,7 +79,7 @@ sub_buttons:
 | `size`, `sub_button_size` | Größe der Karte und der Sub-Buttons: `small`, `medium`, `large` oder 50 bis 200 (Prozent) |
 | `slider` | `true`: Regler für Helligkeit, Rollo-Position, Lautstärke, Lüfter oder Zahlen |
 
-`secondary: last_changed` zeigt, seit wann der Zustand gilt, z. B. „Vor 5 Minuten“.
+`secondary: last_changed` zeigt, seit wann der Zustand gilt, z. B. „Vor 5 Minuten“. `secondary: state_since` schreibt den Zustand dazu, z. B. „Geöffnet seit 5 Minuten“.
 
 `secondary`, `badge` und `value` nehmen `text` oder `entity`, dazu optional `attribute`, `prefix` und `suffix`.
 
@@ -115,6 +118,24 @@ Aktionen: `perform-action`, `toggle`, `popup`, `navigate`, `url`, `more-info`, `
 
 Verlangt eine Alarmanlage oder ein Schloss einen Code, erscheint beim Antippen ein Zahlenfeld. Der Code wird nicht gespeichert. Ist in Home Assistant ein Standardcode hinterlegt, wird nicht gefragt.
 
+### Anzahl: `count`
+
+Zeigt, wie viele Lichter an sind (gelb), wie viele Fenster und Türen offen stehen (blau) und wie viele Räume gerade heizen (orange). In der Raumleiste und an Sub-Buttons steht die Zahl in der Ecke und verschwindet bei null, an Karten steht sie als Text unter dem Namen.
+
+Ohne Angabe zählt ein Button das, was als Liste in seinem Pop-up steht: `tafel-lichter`, `tafel-fenster` oder `tafel-heizung`. Was dort ausgeschlossen ist, zählt nicht mit.
+
+| Option | Bedeutung |
+|---|---|
+| `count` | `false`: keine Zahl. Sonst eine Liste aus `lights`, `windows` und `heating` |
+| `count_area` | Nur in diesem Bereich zählen. Ohne Angabe der Bereich aus den Farbregeln, sonst das ganze Haus |
+
+```yaml
+- name: Küche
+  icon: mdi:fridge
+  count: [lights, windows]
+  count_area: kueche
+```
+
 ## Fenster: `popup`
 
 ![Fenster](bilder/fenster.png)
@@ -146,7 +167,55 @@ Antippen öffnet das Fenster. Hat der Button schon eine `tap_action`, öffnet es
 
 ## Lichterliste: `custom:tafel-lichter`
 
-Alle Lichter mit Regler, die eingeschalteten oben. `area` beschränkt auf einen Bereich, `show_off: false` blendet ausgeschaltete aus, `style: solid` zeigt farbige Karten.
+Alle Lichter mit Regler, die eingeschalteten oben. Neue Lichter kommen von selbst dazu.
+
+| Option | Bedeutung |
+|---|---|
+| `exclude` | Lichter, die fehlen sollen. Sie zählen auch nicht mit |
+| `area` | Nur dieser Bereich |
+| `size` | `small`, `medium`, `large` oder 50 bis 200 (Prozent). Bei `small` entfällt die Zeile „Vor 5 Minuten“ |
+| `columns` | `2`: zwei nebeneinander |
+| `show_off` | `false`: ausgeschaltete ausblenden |
+| `style` | `solid`: farbige Karten |
+
+## Fenster und Türen: `custom:tafel-fenster`
+
+Alle Fenster- und Türsensoren, die offenen oben. Antippen zeigt, wann das Fenster auf und zu war. Es gelten dieselben Optionen wie bei der Lichterliste, `show_off: false` blendet geschlossene aus. Dazu:
+
+| Option | Bedeutung |
+|---|---|
+| `include` | Weitere Sensoren, die Home Assistant nicht als Fenster oder Tür kennt |
+| `items` | Einzelne anpassen: `name`, `icon`, `tap_action`, `popup` und alle anderen Optionen der Karte |
+
+```yaml
+type: custom:tafel-fenster
+exclude:
+  - binary_sensor.kellerfenster
+items:
+  binary_sensor.balkontuer:
+    name: Balkon
+    popup:
+      cards:
+        - type: custom:tafel-card
+          entity: cover.balkon
+```
+
+## Heizung: `custom:tafel-heizung`
+
+![Heizung, Fenster und Anzahl](bilder/heizung.png)
+
+Bedient die Integration [Raumheizung](https://github.com/Lars-IdeenWelt/ha-raumheizung): Betriebsart, Temperatur und der Zeitplan von heute. Orange heizt gerade, bei Blau ist ein Fenster oder eine Tür offen. Antippen öffnet den Raum in der Raumheizung. Regeln und Zeitpläne bleiben dort. Ohne diese Integration zeigt die Karte die Thermostate aus Home Assistant, dann ohne Zeitplan und Betriebsart.
+
+| Option | Bedeutung |
+|---|---|
+| `entity` | Nur ein Raum, z. B. `climate.heizung_kueche`. Dann auch mit eigenem `name` und `icon` |
+| `area` | Nur dieser Bereich |
+| `exclude` | Räume, die fehlen sollen |
+| `modes` | `false`: ohne Betriebsart |
+| `plan` | `false`: ohne Zeitplan |
+| `title` | Überschrift (Standard „Heizung“) |
+| `tap_action` | Andere Aktion beim Antippen |
+| `size`, `style` | Wie bei der Lichterliste |
 
 ## Querstapel: `custom:tafel-querstapel`
 

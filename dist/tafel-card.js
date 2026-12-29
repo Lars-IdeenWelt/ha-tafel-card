@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -65,6 +65,79 @@ function areaLights(hass, area) {
       })
       .map((e) => e.entity_id);
   return areaCache.lights[area];
+}
+
+/* ---------- Lichter, Fenster und Heizungen finden und zählen ---------- */
+
+const CONTACT_CLASSES = ["window", "door", "opening", "garage_door"];
+const LIGHTS = "custom:tafel-lichter";
+const WINDOWS = "custom:tafel-fenster";
+const HEATING = "custom:tafel-heizung";
+const ORANGE = "#e65100";
+/** Was sich zählen lässt. text steht unter dem Namen, say liest ein Vorleseprogramm vor. */
+const COUNTS = {
+  lights: { type: LIGHTS, color: YELLOW, label: "Lichter, die an sind", text: (n) => (n ? `${n} an` : "Alle aus"), say: (n) => `${n} ${n === 1 ? "Licht" : "Lichter"} an` },
+  windows: { type: WINDOWS, color: BLUE, label: "Offene Fenster und Türen", text: (n) => (n ? `${n} offen` : "Alles zu"), say: (n) => `${n} offen` },
+  heating: { type: HEATING, color: ORANGE, label: "Räume, die gerade heizen", text: (n) => (n ? `${n} ${n === 1 ? "heizt" : "heizen"}` : "Keine heizt"), say: (n) => `${n} ${n === 1 ? "Heizung heizt" : "Heizungen heizen"}` },
+};
+const isContact = (st) => !!st && st.entity_id.startsWith("binary_sensor.") && CONTACT_CLASSES.includes(st.attributes.device_class);
+
+function areaOf(hass, id) {
+  const e = (hass.entities || {})[id] || {};
+  return e.area_id || ((hass.devices || {})[e.device_id] || {}).area_id;
+}
+
+/** Alle passenden Geräte: kind = lights, windows oder heating. cfg = { area, include, exclude }. */
+function membersOf(hass, kind, cfg = {}) {
+  const reg = hass.entities || {};
+  const prefix = { lights: "light.", windows: "binary_sensor.", heating: "climate." }[kind];
+  let ids = Object.keys(hass.states).filter((id) => id.startsWith(prefix) && !(reg[id] || {}).hidden);
+  if (kind === "windows") ids = ids.filter((id) => isContact(hass.states[id]));
+  // Mit der Integration Raumheizung zählen deren Räume, nicht die einzelnen Thermostate darin.
+  if (kind === "heating" && ids.some((id) => (reg[id] || {}).platform === "raumheizung")) ids = ids.filter((id) => (reg[id] || {}).platform === "raumheizung");
+  if (cfg.area) ids = ids.filter((id) => areaOf(hass, id) === cfg.area);
+  ids.push(...list(cfg.include).filter((id) => hass.states[id] && !ids.includes(id)));
+  return ids.filter((id) => !list(cfg.exclude).includes(id));
+}
+const isActive = (kind, st) => (kind === "heating" ? st.attributes.hvac_action === "heating" : st.state === "on");
+
+/** Listen in einem Pop-up, auch in Stapeln. */
+function listsIn(node, out = []) {
+  list(node && node.cards).forEach((c) => {
+    const kind = c && Object.keys(COUNTS).find((k) => COUNTS[k].type === c.type);
+    if (kind) out.push({ kind, cfg: c });
+    else if (c && typeof c === "object") listsIn(c, out);
+  });
+  return out;
+}
+
+/** Ohne Angabe wird gezählt, was als Liste im Pop-up steht. Eine einzelne Heizung ist keine Liste. */
+const autoCounts = (node) => [...new Set(listsIn(node && node.popup).filter((x) => !x.cfg.entity).map((x) => x.kind))];
+const countKinds = (node) => (node.count === false ? [] : node.count ? list(node.count).filter((k) => COUNTS[k]) : autoCounts(node));
+const countArea = (node) => node.count_area || (list(node.color_rules).find((x) => x && x.area) || {}).area || (node.popup && node.popup.area);
+
+function countSpecs(node) {
+  return countKinds(node).map((kind) => {
+    const found = listsIn(node.popup).filter((x) => x.kind === kind).map((x) => x.cfg);
+    return { kind, sources: found.length ? found : [{ area: countArea(node) }] };
+  });
+}
+const allSpecs = (config) =>
+  [config, ...["rooms", "sub_buttons", "expand_buttons"].flatMap((k) => list(config[k]))].filter(Boolean).flatMap(countSpecs);
+
+// Jeder Stand von Home Assistant wird nur einmal ausgezählt, auch wenn viele Karten dasselbe zeigen.
+const counted = new WeakMap();
+function countNow(hass, spec) {
+  if (!counted.has(hass.states)) counted.set(hass.states, new Map());
+  const memo = counted.get(hass.states);
+  const key = JSON.stringify([spec.kind, spec.sources.map((x) => [x.entity, x.area, x.include, x.exclude])]);
+  if (!memo.has(key)) {
+    const all = new Set(spec.sources.flatMap((x) => (x.entity ? [x.entity] : membersOf(hass, spec.kind, x))));
+    // Lichtgruppen nicht doppelt zählen, wenn ihre Lampen selbst dabei sind.
+    const group = (id) => spec.kind === "lights" && list(hass.states[id].attributes.entity_id).some((x) => x !== id && all.has(x));
+    memo.set(key, [...all].filter((id) => hass.states[id] && isActive(spec.kind, hass.states[id]) && !group(id)).length);
+  }
+  return memo.get(key);
 }
 
 function ruleMatches(hass, rule, defaultEntity) {
@@ -146,6 +219,9 @@ function defaultAction(entity) {
   if (domain === "script" || domain === "scene") return call(`${domain}.turn_on`);
   return { action: "none" };
 }
+
+/** Antippen ohne eigene Aktion. Fenster, Türen und andere Melder zeigen, wann sie auf und zu waren. */
+const tapDefault = (entity) => (String(entity || "").startsWith("binary_sensor.") ? { action: "more-info" } : defaultAction(entity));
 
 /** Gerät, das für diese Aktion einen Code verlangt, sonst undefined. */
 async function needsCode(hass, domain, service, data, target) {
@@ -396,7 +472,7 @@ const STYLE = `
   .arc path { fill: none; stroke-width: 11; } .arc path:first-child { stroke: color-mix(in srgb, currentColor 18%, transparent); }
   .arc path + path { stroke: var(--bg); transition: stroke-dasharray .4s; }
   :host([glass]) .card { background: color-mix(in srgb, var(--card-background-color, #fff) 45%, transparent);
-    border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 22%, transparent); box-shadow: none; padding: 9px 14px; border-radius: 24px; }
+    border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 22%, transparent); box-shadow: none; padding: calc(9px * var(--s, 1)) 14px; border-radius: 24px; }
   :host([glass]) .main > ha-icon, :host([glass]) .main > ha-state-icon { --mdc-icon-size: calc(26px * var(--s, 1)); width: calc(46px * var(--s, 1)); height: calc(46px * var(--s, 1)); border-radius: 50%;
     display: grid; place-items: center; background: var(--chip, color-mix(in srgb, currentColor 14%, transparent)); color: var(--chip-text, inherit); transition: background-color .35s; }
   :host([glass]) .name { font-size: calc(17px * var(--s, 1)); font-weight: 500; }
@@ -409,6 +485,11 @@ const STYLE = `
   :host([fill]), :host([fill]) .card { height: 100%; }
   :host([fill]) .card { display: grid; align-content: center; grid-template-columns: minmax(0, 1fr); }
   :host([compact]) .name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; hyphens: auto; }
+  :host([half]) .top { flex-wrap: wrap; } :host([half]) .main { flex: 1 1 100%; } :host([half]) .slider { flex: 1 1 100%; } :host([half]) .sub { white-space: normal; }
+  .btn.counted { position: relative; overflow: visible; }
+  .btn .counts { position: absolute; top: -6px; right: -5px; display: flex; gap: 3px; overflow: visible; }
+  .counts b { min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px; display: grid; place-items: center; font-size: 13px; font-weight: 700; line-height: 1;
+    box-shadow: 0 0 0 2px var(--card-background-color, #fff); }
   .blink { animation: blink 1s ease-in-out infinite; }
   .ok { animation: ok .5s ease-out; }
   @keyframes blink { 50% { filter: brightness(1.45); box-shadow: 0 0 0 4px color-mix(in srgb, var(--bg, ${RED}) 40%, transparent); } }
@@ -730,7 +811,10 @@ class TafelButton {
     this.opts = opts;
     this.icon = document.createElement("ha-icon");
     this.label = h("span");
-    this.el = h("button", "btn press", this.icon, this.label);
+    this.counts = h("span", "counts");
+    this.counts.hidden = true;
+    this.el = h("button", "btn press", this.icon, this.label, this.counts);
+    this.specs = countSpecs(config);
     if (opts.selected) this.el.classList.add("selected");
     bindPress(this.el, () => this.tap(), () => this.hold());
   }
@@ -756,7 +840,22 @@ class TafelButton {
     const icon = rule.icon || c.icon || (st && st.attributes.icon) || (name ? "" : "mdi:gesture-tap");
     setIcon(this.icon, this.asking ? "mdi:help-circle" : icon);
     setText(this.label, name);
-    this.el.setAttribute("aria-label", name || c.entity || icon);
+    const hits = this.specs.map((x) => [COUNTS[x.kind], countNow(hass, x)]).filter(([, n]) => n);
+    const key = hits.map(([k, n]) => k.type + n).join();
+    if (key !== this.countKey) {
+      this.countKey = key;
+      this.counts.replaceChildren(
+        ...hits.map(([k, n]) => {
+          const b = h("b");
+          b.textContent = n > 99 ? "99+" : n;
+          Object.assign(b.style, { background: k.color, color: textOn(k.color) });
+          return b;
+        })
+      );
+      this.counts.hidden = !hits.length;
+      this.el.classList.toggle("counted", !!hits.length);
+    }
+    this.el.setAttribute("aria-label", [name || c.entity || icon, ...hits.map(([k, n]) => k.say(n))].join(", "));
     this.el.classList.toggle("blink", !!rule.blink || !!this.asking);
     this.el.classList.toggle("off", !!c.entity && (!st || st.state === "unavailable"));
     this.color = rule.color || c.color || this.opts.defaultColor;
@@ -781,7 +880,7 @@ class TafelButton {
     // Die Aktion wird beim Tippen frisch bestimmt, damit sie zum aktuellen Zustand passt.
     const rule = findRule(hass, this.config.color_rules, this.ruleEntity);
     const action =
-      rule.tap_action || this.config.tap_action || (this.config.popup ? { action: "popup" } : defaultAction(this.config.entity));
+      rule.tap_action || this.config.tap_action || (this.config.popup ? { action: "popup" } : tapDefault(this.config.entity));
     if (action.action === "popup") return this.openPopup();
     if (action.action === "none") return;
     if ((action.confirmation || this.config.confirmation) && !this.asking) {
@@ -857,8 +956,12 @@ class TafelBase extends HTMLElement {
     const old = this._hass;
     this._hass = hass;
     if (!this._config) return;
+    const counts = this._specs && this._specs.length ? this._specs.map((x) => countNow(hass, x)).join() : "";
+    const recount = counts !== this._countKey;
+    this._countKey = counts;
     const changed =
       !old ||
+      recount ||
       old.locale !== hass.locale ||
       old.formatEntityState !== hass.formatEntityState ||
       [...this._entities, ...this._areas.flatMap((a) => areaLights(hass, a))].some((e) => old.states[e] !== hass.states[e]);
@@ -910,6 +1013,14 @@ function sinceText(hass, st) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** „Offen seit 12 Minuten“ */
+function stateSinceText(hass, st) {
+  const sec = Math.max(0, (Date.now() - new Date(st.last_changed).getTime()) / 1000);
+  const [one, many, size] = [["Tag", "Tagen", 86400], ["Stunde", "Stunden", 3600], ["Minute", "Minuten", 60]].find(([, , n]) => sec >= n) || [];
+  const n = Math.floor(sec / size);
+  return `${resolveText(hass, { entity: st.entity_id })}${size ? ` seit ${n} ${n === 1 ? one : many}` : ", gerade eben"}`;
+}
+
 /** Startwert aus der Kartenauswahl. Solange er unverändert ist, fragt der Editor nach dem Gerät. */
 const FRESH_CARD = { name: "Neuer Button", icon: "mdi:gesture-tap-button", color: BLUE };
 const isFreshCard = (c) =>
@@ -937,6 +1048,7 @@ class TafelCard extends TafelBase {
     else this.removeAttribute("layout");
     this._entities = collectEntities(config);
     this._areas = collectAreas(config);
+    this._specs = allSpecs(config);
     this._build();
     if (this._hass) this._update();
   }
@@ -944,7 +1056,7 @@ class TafelCard extends TafelBase {
   connectedCallback() {
     super.connectedCallback();
     // „Vor 5 Minuten“ altert auch ohne neue Daten.
-    this._clock = setInterval(() => this._config && this._config.secondary === "last_changed" && this._update(), 20000);
+    this._clock = setInterval(() => this._config && ["last_changed", "state_since"].includes(this._config.secondary) && this._update(), 20000);
   }
 
   disconnectedCallback() {
@@ -1134,7 +1246,10 @@ class TafelCard extends TafelBase {
 
   _tapAction() {
     const c = this._config;
-    return c.tap_action || (c.popup ? { action: "popup" } : list(c.expand_buttons).length ? { action: "expand" } : { action: "none" });
+    if (c.tap_action) return c.tap_action;
+    if (c.popup) return { action: "popup" };
+    if (list(c.expand_buttons).length) return { action: "expand" };
+    return String(c.entity || "").startsWith("binary_sensor.") ? { action: "more-info" } : { action: "none" };
   }
 
   _tap() {
@@ -1194,7 +1309,9 @@ class TafelCard extends TafelBase {
     const st = c.entity && hass.states[c.entity];
     const rule = findRule(hass, c.color_rules, c.entity);
     const offline = !!c.entity && (!st || st.state === "unavailable");
-    const color = rule.color || (offline ? GREY : c.color || BLUE);
+    const counts = countSpecs(c).map((x) => [COUNTS[x.kind], countNow(hass, x)]);
+    const lit = (counts.find(([, n]) => n) || [])[0];
+    const color = rule.color || (offline ? GREY : (lit && lit.color) || c.color || BLUE);
 
     this._color = color;
     this._card.style.setProperty("--bg", cssColor(color));
@@ -1203,7 +1320,7 @@ class TafelCard extends TafelBase {
     this._card.style.color = fg ? cssColor(fg) : textOn(color, this);
     const gauge = c.layout === "gauge";
     const glass = c.style === "glass";
-    const tint = rule.color || c.color;
+    const tint = rule.color || (lit && lit.color) || c.color;
     // Glas: Die Farbe steckt in Symbol und Regler. Nur Warnungen (blinkend) füllen die ganze Karte.
     if ((glass || gauge) && !rule.blink) {
       this._card.style.backgroundColor = glass ? "" : "var(--card-background-color, #fff)";
@@ -1227,6 +1344,9 @@ class TafelCard extends TafelBase {
     if (this._hint) sub = this._hint;
     else if (c.entity && !st) sub = "Entität nicht gefunden";
     else if (rule.text) sub = String(rule.text);
+    else if (c.secondary === "none") sub = "";
+    else if (c.secondary === "state_since") sub = st ? stateSinceText(hass, st) : "";
+    else if (counts.length && !c.secondary) sub = counts.map(([k, n], i) => (i ? k.text(n).toLowerCase() : k.text(n))).join(", ");
     else if (c.secondary === "last_changed") sub = st ? sinceText(hass, st) : "";
     else if (c.layout && !c.secondary) sub = "";
     else if (c.secondary !== undefined && c.secondary !== "") sub = resolveText(hass, c.secondary, c.entity);
@@ -1248,16 +1368,12 @@ class TafelCard extends TafelBase {
   }
 }
 
-/* ---------- Lichterliste ---------- */
+/* ---------- Lichter- und Fensterliste ---------- */
 
-/** Alle Lichter, oben die eingeschalteten. Die Liste sortiert sich selbst um. */
-class TafelLichter extends HTMLElement {
+/** Gemeinsame Basis: alles Aktive oben. Die Liste sortiert sich selbst um. */
+class TafelListe extends HTMLElement {
   static getStubConfig() {
     return {};
-  }
-
-  static getConfigElement() {
-    return document.createElement("tafel-lichter-editor");
   }
 
   constructor() {
@@ -1284,12 +1400,9 @@ class TafelLichter extends HTMLElement {
   _card(id) {
     if (!this._cards.has(id)) {
       const card = document.createElement("tafel-card");
-      card.setConfig({
-        ...suggestCard(this._hass, id, true),
-        secondary: "last_changed",
-        slider: true,
-        ...(this._config.style === "solid" ? {} : { style: "glass", color: undefined }),
-      });
+      const c = this._config;
+      card.toggleAttribute("half", Number(c.columns) === 2);
+      card.setConfig({ ...(c.style === "solid" ? {} : { style: "glass" }), ...(c.size ? { size: c.size } : {}), ...this._cardConfig(id) });
       this._cards.set(id, card);
     }
     return this._cards.get(id);
@@ -1298,34 +1411,409 @@ class TafelLichter extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._config) return;
-    const { area, show_off } = this._config;
-    const all = (area ? areaLights(hass, area) : Object.keys(hass.states).filter((id) => id.startsWith("light.") && !((hass.entities || {})[id] || {}).hidden)).filter(
-      (id) => hass.states[id] && !OFFLINE.includes(hass.states[id].state)
-    );
-    const pick = (state) =>
-      all.filter((id) => (hass.states[id].state === "on") === state).sort((a, b) => hass.states[b].last_changed.localeCompare(hass.states[a].last_changed));
+    const c = this._config;
+    const all = membersOf(hass, this._kind, c).filter((id) => !OFFLINE.includes(hass.states[id].state));
+    const pick = (active) =>
+      all.filter((id) => isActive(this._kind, hass.states[id]) === active).sort((a, b) => hass.states[b].last_changed.localeCompare(hass.states[a].last_changed));
     const on = pick(true);
-    const off = show_off === false ? [] : pick(false);
-    // Nur neu ordnen, wenn ein Licht die Seite wechselt, sonst springen Zeilen unter dem Finger weg.
+    const off = c.show_off === false ? [] : pick(false);
+    // Nur neu ordnen, wenn ein Gerät die Seite wechselt, sonst springen Zeilen unter dem Finger weg.
     const key = JSON.stringify([[...on].sort(), [...off].sort()]);
     if (key !== this._key) {
       this._key = key;
-      const head = (icon, text) => {
+      const head = ([icon, text]) => {
         const el = document.createElement("tafel-card");
+        el.className = "wide";
         el.setConfig({ layout: "separator", icon, name: text });
         el.hass = hass;
         return el;
       };
+      const [top, bottom] = this._heads(on.length, all.length);
       const style = document.createElement("style");
-      style.textContent = ":host { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }";
-      this.shadowRoot.replaceChildren(
-        style,
-        head("mdi:lightbulb-on", on.length ? "Eingeschaltete Lichter" : "Kein Licht an"),
-        ...on.map((id) => this._card(id)),
-        ...(off.length ? [head("mdi:lightbulb-off-outline", "Ausgeschaltete Lichter"), ...off.map((id) => this._card(id))] : [])
-      );
+      style.textContent = `:host { display: grid; gap: ${c.size === "small" ? 7 : 10}px; grid-template-columns: repeat(${Number(c.columns) === 2 ? 2 : 1}, minmax(0, 1fr)); } .wide { grid-column: 1 / -1; }`;
+      this.shadowRoot.replaceChildren(style, head(top), ...on.map((id) => this._card(id)), ...(off.length ? [head(bottom), ...off.map((id) => this._card(id))] : []));
     }
     [...on, ...off].forEach((id) => (this._card(id).hass = hass));
+  }
+}
+
+class TafelLichter extends TafelListe {
+  static getConfigElement() {
+    return document.createElement("tafel-lichter-editor");
+  }
+
+  get _kind() {
+    return "lights";
+  }
+
+  _heads(on) {
+    return [["mdi:lightbulb-on", on ? "Eingeschaltete Lichter" : "Kein Licht an"], ["mdi:lightbulb-off-outline", "Ausgeschaltete Lichter"]];
+  }
+
+  _cardConfig(id) {
+    const c = this._config;
+    const { color, ...card } = suggestCard(this._hass, id, true);
+    // Klein passt nur ohne zweite Zeile.
+    const small = sizeOf(c.size) < 0.9;
+    return { ...card, ...(c.style === "solid" ? { color } : {}), secondary: small ? "none" : "last_changed", slider: true };
+  }
+}
+
+const CONTACT_ICONS = { window: ["mdi:window-closed-variant", "mdi:window-open-variant"], garage_door: ["mdi:garage", "mdi:garage-open"] };
+const contactIcons = (st) => CONTACT_ICONS[st && st.attributes.device_class] || ["mdi:door-closed", "mdi:door-open"];
+
+/** Fenster und Türen. items: { "binary_sensor.x": { name, icon, tap_action, popup } } ändert einzelne. */
+class TafelFenster extends TafelListe {
+  static getConfigElement() {
+    return document.createElement("tafel-fenster-editor");
+  }
+
+  get _kind() {
+    return "windows";
+  }
+
+  _heads(on, all) {
+    return [["mdi:window-open-variant", on ? `${on} offen` : all ? "Alles zu" : "Keine Fenster gefunden"], ["mdi:window-closed-variant", "Geschlossen"]];
+  }
+
+  _cardConfig(id) {
+    const [shut, open] = contactIcons(this._hass.states[id]);
+    return {
+      entity: id,
+      icon: shut,
+      ...(this._config.style === "solid" ? { color: "#455a64" } : {}),
+      secondary: "state_since",
+      color_rules: [{ state: "on", color: this._config.active_color || BLUE, icon: open }],
+      ...((this._config.items || {})[id] || {}),
+    };
+  }
+}
+
+/* ---------- Heizung ---------- */
+
+/**
+ * Daten der Integration Raumheizung (github.com/Lars-IdeenWelt/ha-raumheizung). Ein Abo für alle Karten der Seite.
+ * data: undefined = lädt, null = nicht installiert, false = gerade nicht erreichbar.
+ */
+const heat = { subs: new Set(), data: undefined, conn: undefined, off: undefined };
+function watchHeat(hass, cb) {
+  const start = () => {
+    clearTimeout(heat.retry);
+    const mine = (heat.off = hass.connection.subscribeMessage((d) => {
+      heat.data = d;
+      heat.subs.forEach((f) => f());
+    }, { type: "raumheizung/subscribe" }));
+    // Ist die Integration deaktiviert oder startet noch, kommt keine Absage, aber auch nichts anderes.
+    heat.slow = setTimeout(() => {
+      if (heat.data !== undefined) return;
+      heat.data = Object.values(hass.entities || {}).some((e) => e.platform === "raumheizung" && hass.states[e.entity_id]) ? false : null;
+      heat.subs.forEach((f) => f());
+    }, 3000);
+    mine.catch((err) => {
+      if (heat.off !== mine) return;
+      heat.off = undefined;
+      heat.data = err && err.code === "unknown_command" ? null : false;
+      heat.subs.forEach((f) => f());
+      // Beim Neustart von Home Assistant kann die Integration etwas später da sein als die Seite.
+      heat.retry = setTimeout(() => heat.subs.size && !heat.off && start(), heat.data === null ? 60000 : 15000);
+    });
+  };
+  if (heat.conn !== hass.connection) Object.assign(heat, { conn: hass.connection, data: undefined, off: undefined });
+  heat.subs.add(cb);
+  if (!heat.off && heat.data === undefined) start();
+  return () => {
+    heat.subs.delete(cb);
+    if (heat.subs.size) return;
+    clearTimeout(heat.retry);
+    clearTimeout(heat.slow);
+    if (heat.off) heat.off.then((f) => f()).catch(() => {});
+    Object.assign(heat, { off: undefined, data: undefined });
+  };
+}
+
+const HEAT_MODES = { schedule: ["Zeitplan", "mdi:calendar-clock"], eco: ["Eco", "mdi:leaf"], away: ["Abwesend", "mdi:home-export-outline"], off: ["Aus", "mdi:power"] };
+const PLAN_COLORS = { night: "#3b6fb6", eco: "#1f8a70", comfort: "#e8833a", warm: "#c8372d", fix: "#6b5b95" };
+const degrees = (v) => (v === undefined || v === null ? "–" : `${Number(v).toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}°`);
+
+/** Zeitplan von heute mit Ausnahmen, so wie ihn die Raumheizung rechnet. */
+function planToday(cfg, profileId) {
+  const now = new Date();
+  const iso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const ex = list(cfg.schedule.exceptions).find((x) => x.start <= iso && iso <= x.end);
+  if (ex && ex.type === "temp") return [{ from: 0, to: 1440, temp: ex.temp, level: "fix" }];
+  const profile = cfg.schedule.profiles.find((x) => x.id === profileId) || cfg.schedule.profiles[0];
+  const day = profile.days[ex ? ex.day : (now.getDay() + 6) % 7];
+  return day.map((b, i) => ({ from: b.start, to: day[i + 1] ? day[i + 1].start : 1440, temp: b.temp ?? cfg.temps[b.level], level: b.level }));
+}
+
+/** Alle Heizungen in einer Form, egal ob aus der Raumheizung oder als gewöhnliche Thermostate. */
+function heatRooms(hass, cfg = {}) {
+  const wanted = (id) => (cfg.entity ? id === cfg.entity : !list(cfg.exclude).includes(id) && (!cfg.area || areaOf(hass, id) === cfg.area));
+  if (heat.data)
+    return heat.data.rooms.filter((x) => wanted(x.status.entity_id)).map(({ config: c, status: st }) => {
+      const open = ["window", "door"].includes(st.source) || list(st.windows_open).length > 0;
+      const text = list(st.windows_open).length || st.source === "window" ? "Fenster offen" : st.source === "door" ? "Tür offen"
+        : st.heating ? (st.source === "preheat" ? "heizt vor" : "heizt") : st.off ? "aus" : st.temp === null ? "keine Temperatur" : st.temp >= st.target - 0.3 ? "warm genug" : "wartet";
+      return {
+        id: st.entity_id, room: c.id, name: c.name, icon: c.icon, temp: st.temp, humidity: st.humidity, off: st.off, heating: st.heating, open, text, manual: st.manual,
+        target: st.target, base: st.off ? c.temps.comfort : Math.round(st.target * 2) / 2, min: 5, max: 30, step: 0.5, plan: planToday(c, st.profile),
+        warnings: [...(st.mold ? ["Schimmelgefahr, bitte lüften"] : []), ...list(st.warnings)],
+      };
+    });
+  return (cfg.entity ? [cfg.entity] : membersOf(hass, "heating", cfg)).filter((id) => hass.states[id]).map((id) => {
+    const st = hass.states[id];
+    const a = st.attributes;
+    const heating = a.hvac_action === "heating";
+    const area = areaOf(hass, id);
+    const open = !!area && membersOf(hass, "windows", { area }).some((w) => hass.states[w].state === "on");
+    const off = st.state === "off" || st.state === "unavailable";
+    return {
+      id, name: a.friendly_name || id, icon: a.icon || "mdi:radiator", temp: a.current_temperature, humidity: a.current_humidity, off, heating, open,
+      text: open ? "Fenster offen" : heating ? "heizt" : st.state === "unavailable" ? "nicht erreichbar" : off ? "aus" : "heizt gerade nicht",
+      target: a.temperature, base: a.temperature ?? undefined, min: a.min_temp ?? 5, max: a.max_temp ?? 30, step: a.target_temp_step || 0.5, warnings: [],
+    };
+  });
+}
+
+const HEAT_STYLE = `
+  .all { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  .facts { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; padding: 2px 6px; color: var(--primary-text-color, #15181c); font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+  .facts b { font-size: 17px; font-weight: 500; } .facts span { font-size: 14px; opacity: .8; }
+  .modes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .mode { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 60px; padding: 6px 2px; border-radius: 18px; font-size: 13px; overflow: hidden; font-family: var(--ha-font-family-body, Roboto, sans-serif);
+    color: var(--primary-text-color, #15181c); background: color-mix(in srgb, var(--card-background-color, #fff) 45%, transparent); border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 22%, transparent); }
+  .mode ha-icon { --mdc-icon-size: 22px; } .mode[aria-pressed="true"] { background: ${BLUE}; border-color: ${BLUE}; color: #fff; }
+  .pm { display: flex; align-items: center; gap: 4px; flex: none; }
+  .pm b { min-width: calc(54px * var(--s, 1)); text-align: center; font-size: calc(18px * var(--s, 1)); font-weight: 500; }
+  .pm button { width: max(40px, calc(44px * var(--s, 1))); height: max(40px, calc(44px * var(--s, 1))); padding: 0; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, currentColor 13%, transparent); }
+  .pm button:active { transform: scale(.94); } .pm button:disabled { opacity: .4; cursor: default; }
+  .plan { position: relative; height: 9px; margin: 9px 4px 5px; } .plan i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+  .plan u { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1px; border-radius: 2px; background: currentColor; }
+  :host(:not([glass])) .plan { height: 13px; background: #fff; border-radius: 5px; } :host(:not([glass])) .plan i { top: 2px; bottom: 2px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; } .chips:empty { display: none; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 4px 13px; border-radius: 20px; font-size: 14px; background: color-mix(in srgb, currentColor 11%, transparent); --mdc-icon-size: 18px; text-align: left; }
+  .none { margin: 0; padding: 18px; text-align: center; border-radius: 18px; border: 2px dashed var(--divider-color, #ccc); color: var(--secondary-text-color, #555); }
+  @container (max-width: 330px) { .top { flex-wrap: wrap; } .pm { flex: 1 1 100%; justify-content: center; } }
+  .all { container-type: inline-size; }
+`;
+
+class TafelHeizung extends HTMLElement {
+  static getConfigElement() {
+    return document.createElement("tafel-heizung-editor");
+  }
+
+  static getStubConfig() {
+    return {};
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._want = {};
+    this._timer = {};
+  }
+
+  setConfig(config) {
+    this._config = config || {};
+    this.toggleAttribute("glass", this._config.style !== "solid");
+    this.style.setProperty("--s", sizeOf(this._config.size));
+    const style = document.createElement("style");
+    style.textContent = STYLE + HEAT_STYLE;
+    this._box = h("div", "all");
+    this._shape = undefined;
+    this.shadowRoot.replaceChildren(style, this._box);
+    this._update();
+  }
+
+  set hass(hass) {
+    const old = this._hass;
+    this._hass = hass;
+    this._join();
+    // Mit Raumheizung kommen neue Werte über deren Abo, sonst direkt von den Thermostaten.
+    if (!old || (!heat.data && old.states !== hass.states)) this._update();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  connectedCallback() {
+    this._join();
+    this._clock = setInterval(() => this._update(), 60000);
+  }
+
+  disconnectedCallback() {
+    if (this._leave) this._leave();
+    this._leave = undefined;
+    clearInterval(this._clock);
+  }
+
+  _join() {
+    if (this._hass && this.isConnected && !this._leave) {
+      this._leave = watchHeat(this._hass, () => this._update());
+      this._update();
+    }
+  }
+
+  getCardSize() {
+    return this._config && this._config.entity ? 2 : 6;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  _fail(err, id) {
+    console.error("tafel-card:", err);
+    if (id) {
+      delete this._want[id];
+      this._update();
+    }
+    fire(this, "hass-notification", { message: (err && err.message) || "Das hat nicht geklappt" });
+  }
+
+  _send(type, data) {
+    return this._hass.connection.sendMessagePromise({ type: `raumheizung/${type}`, ...data });
+  }
+
+  /** Mehrere schnelle Tipper werden zu einem Auftrag zusammengefasst. */
+  _nudge(id, dir) {
+    const x = heatRooms(this._hass, { entity: id })[0];
+    const from = this._want[id] ?? (x && x.base);
+    if (from === undefined || from === null) return;
+    this._want[id] = Math.min(x.max, Math.max(x.min, Number((from + dir * x.step).toFixed(2))));
+    this._update();
+    clearTimeout(this._timer[id]);
+    this._timer[id] = setTimeout(() => {
+      const temp = this._want[id];
+      const sent = x.room ? this._send("override", { room_id: x.room, action: "temp", temp }) : this._hass.callService("climate", "set_temperature", { temperature: temp }, { entity_id: id });
+      sent.then(
+        // Kurz stehen lassen, bis der neue Wert angekommen ist.
+        () => {
+          if (this._want[id] !== temp) return;
+          this._timer[id] = setTimeout(() => {
+            delete this._want[id];
+            this._update();
+          }, 1200);
+        },
+        (err) => this._fail(err, id)
+      );
+    }, 600);
+  }
+
+  _open(id) {
+    const x = heatRooms(this._hass, { entity: id })[0];
+    const action = this._config.tap_action || (x && x.room ? { action: "navigate", navigation_path: `/raumheizung/room/${x.room}` } : { action: "more-info" });
+    runAction(this, this._hass, action, id).catch((err) => this._fail(err));
+  }
+
+  _row(id) {
+    const icon = ico("mdi:radiator");
+    const name = h("span", "name");
+    const sub = h("span", "sub");
+    const main = h("button", "main press", icon, h("span", "text", name, sub));
+    main.addEventListener("click", () => this._open(id));
+    const step = (sym, dir) => {
+      const b = h("button", "press", ico(sym));
+      b.addEventListener("click", () => this._nudge(id, dir));
+      return b;
+    };
+    const minus = step("mdi:minus", -1);
+    const plus = step("mdi:plus", 1);
+    const value = h("b");
+    const plan = h("div", "plan");
+    plan.setAttribute("role", "img");
+    const chips = h("div", "chips");
+    const el = h("div", "card", h("div", "top", main, h("div", "pm", minus, value, plus)), plan, chips);
+    return { el, icon, name, sub, minus, plus, value, plan, chips };
+  }
+
+  _fill(row, x) {
+    const c = this._config;
+    const glass = c.style !== "solid";
+    const color = x.open ? BLUE : x.heating ? ORANGE : undefined;
+    if (glass) {
+      row.el.style.setProperty("--chip", color || "");
+      row.el.style.setProperty("--chip-text", color ? "#fff" : "");
+    } else Object.assign(row.el.style, { backgroundColor: color || "#455a64", color: "#fff" });
+    setIcon(row.icon, (c.entity && c.icon) || x.icon);
+    const name = (c.entity && c.name) || x.name;
+    setText(row.name, name);
+    setText(row.sub, [degrees(x.temp), c.entity && typeof x.humidity === "number" && `${Math.round(x.humidity)} %`, x.text].filter(Boolean).join(", "));
+    const want = this._want[x.id];
+    row.value.textContent = want === undefined && x.off ? "Aus" : degrees(want ?? x.target);
+    row.minus.disabled = row.plus.disabled = x.base === undefined;
+    row.minus.setAttribute("aria-label", `${name} kälter`);
+    row.plus.setAttribute("aria-label", `${name} wärmer`);
+    row.plan.hidden = !x.plan || c.plan === false;
+    if (!row.plan.hidden) {
+      const hm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      const key = JSON.stringify(x.plan);
+      if (key !== row.planKey) {
+        row.planKey = key;
+        const parts = x.plan.map((s) => {
+          const i = h("i");
+          Object.assign(i.style, { left: `${s.from / 14.4}%`, width: `calc(${(s.to - s.from) / 14.4}% - 2px)`, background: PLAN_COLORS[s.level] || PLAN_COLORS.fix });
+          i.title = `${hm(s.from)} bis ${hm(s.to)}: ${degrees(s.temp)}`;
+          return i;
+        });
+        row.now = h("u");
+        row.plan.replaceChildren(...parts, row.now);
+        row.plan.setAttribute("aria-label", `Zeitplan heute: ${parts.map((i) => i.title).join(", ")}`);
+      }
+      const now = new Date();
+      row.now.style.left = `${(now.getHours() * 60 + now.getMinutes()) / 14.4}%`;
+    }
+    const chipKey = JSON.stringify([x.manual, x.warnings]);
+    if (chipKey !== row.chipKey) {
+      row.chipKey = chipKey;
+      row.chips.replaceChildren();
+      if (x.manual) {
+        const b = h("button", "chip press", ico("mdi:calendar-clock"), "Zurück zum Zeitplan");
+        b.addEventListener("click", () => {
+          clearTimeout(this._timer[x.id]);
+          delete this._want[x.id];
+          this._send("override", { room_id: x.room, action: "clear" }).catch((err) => this._fail(err));
+        });
+        row.chips.append(b);
+      }
+      row.chips.append(...x.warnings.map((w) => h("span", "chip", ico("mdi:alert"), String(w))));
+    }
+  }
+
+  _update() {
+    if (!this._config || !this._hass || !this._box) return;
+    const c = this._config;
+    const full = heat.data;
+    const loading = full === undefined;
+    const rooms = loading || full === false ? [] : heatRooms(this._hass, c);
+    const single = !!c.entity;
+    const modes = !!full && !single && c.modes !== false;
+    const shape = JSON.stringify([rooms.map((x) => x.id), modes, single, loading, full === false]);
+    if (shape !== this._shape) {
+      this._shape = shape;
+      this._rows = new Map(rooms.map((x) => [x.id, this._row(x.id)]));
+      this._facts = h("span");
+      const title = h("b");
+      title.textContent = c.title || "Heizung";
+      this._modes = Object.entries(modes ? HEAT_MODES : {}).map(([key, [label, icon]]) => {
+        const b = h("button", "mode press", ico(icon), label);
+        b._mode = key;
+        b.addEventListener("click", () => this._send("set_mode", { mode: key }).catch((err) => this._fail(err)));
+        return b;
+      });
+      const none = h("p", "none");
+      none.textContent = loading ? "Lädt …" : full === false ? "Raumheizung ist gerade nicht erreichbar." : single ? "Diese Heizung gibt es nicht mehr." : "Noch keine Heizung gefunden.";
+      this._box.replaceChildren(
+        ...(single || !rooms.length ? [] : [h("div", "facts", title, this._facts)]),
+        ...(modes && rooms.length ? [h("div", "modes", ...this._modes)] : []),
+        ...(rooms.length ? [...this._rows.values()].map((row) => row.el) : [none])
+      );
+    }
+    const open = rooms.filter((x) => x.open).length;
+    this._facts.textContent = [full && typeof full.outdoor === "number" && `Außen ${degrees(full.outdoor)}`, `${rooms.filter((x) => x.heating).length} von ${rooms.length} heizen`, open && `Fenster offen: ${open}`].filter(Boolean).join(", ");
+    this._modes.forEach((b) => b.setAttribute("aria-pressed", String(full.global.mode === b._mode)));
+    rooms.forEach((x) => this._fill(this._rows.get(x.id), x));
   }
 }
 
@@ -1415,6 +1903,7 @@ const BAR_STYLE = `
   .bar .btn ha-icon { --mdc-icon-size: calc(24px * var(--s, 1)); }
   :host([icons]) .bar .btn { padding: 0 calc(10px * var(--s, 1)); }
   :host([icons]) .bar .btn ha-icon:not([hidden]) + span { display: none; }
+  .bar { padding-top: 8px; }
   .bar::-webkit-scrollbar { display: none; }
   .bar .btn { flex: 1 0 auto; height: calc(56px * var(--s, 1)); min-width: calc(56px * var(--s, 1)); border-radius: calc(16px * var(--s, 1)); font-size: calc(16px * var(--s, 1)); padding: 0 calc(16px * var(--s, 1));
     backdrop-filter: blur(var(--tafel-blur, 5px)); -webkit-backdrop-filter: blur(var(--tafel-blur, 5px)); }
@@ -1457,6 +1946,7 @@ class TafelRaumleiste extends TafelBase {
     this._config = config;
     this._entities = collectEntities(config);
     this._areas = collectAreas(config);
+    this._specs = allSpecs(config);
     this.toggleAttribute("glass", config.style === "glass");
     const opacity = Math.min(100, Math.max(10, Number(config.opacity ?? 74)));
     const edit = this.editing;
@@ -1712,15 +2202,14 @@ function glassy(card) {
   return { ...rest, style: "glass", ...(subs.length ? { sub_buttons: subs } : {}) };
 }
 const STACK = "custom:tafel-querstapel";
-const isOwnCard = (c) => ["custom:tafel-card", "custom:tafel-lichter", STACK].includes(c.type);
+const isList = (c) => [LIGHTS, WINDOWS, HEATING].includes(c.type);
+const isOwnCard = (c) => ["custom:tafel-card", STACK].includes(c.type) || isList(c);
 /** Aussehen setzen, bei Querstapeln samt Inhalt. */
 function restyle(c, style) {
   if (!isOwnCard(c)) return c;
-  const next = setAt(c, ["style"], style || (c.type === "custom:tafel-lichter" ? "solid" : undefined));
+  const next = setAt(c, ["style"], style || (isList(c) ? "solid" : undefined));
   return c.type === STACK ? { ...next, cards: list(c.cards).map((x) => restyle(x, style)) } : next;
 }
-
-const CONTACT_ICONS = { window: ["mdi:window-closed-variant", "mdi:window-open-variant"] };
 
 /** Startvorschlag für ein Raum-Pop-up: Kopfzeile mit Klima, darunter nach Art gruppiert. Alles frei änderbar. */
 function suggestPopup(hass, area) {
@@ -1743,7 +2232,7 @@ function suggestPopup(hass, area) {
 
   const temp = take(cls("sensor", "temperature"));
   const hum = take(cls("sensor", "humidity"));
-  const contacts = take(cls("binary_sensor", "window", "door", "opening", "garage_door"));
+  const contacts = take(cls("binary_sensor", ...CONTACT_CLASSES));
   const lights = take(is("light"));
   const covers = take(is("cover"));
   const climate = take(is("climate"));
@@ -1757,7 +2246,7 @@ function suggestPopup(hass, area) {
   if (contacts.length)
     cards.push(
       head("", "", contacts.slice(0, 6).map((entity) => {
-        const [shut, open] = CONTACT_ICONS[attr(entity).device_class] || ["mdi:door-closed", "mdi:door-open"];
+        const [shut, open] = contactIcons(hass.states[entity]);
         return { entity, icon: shut, show_state: true, color_rules: [{ state: "on", color: "#e65100", icon: open }] };
       }))
     );
@@ -1771,7 +2260,10 @@ function suggestPopup(hass, area) {
       head("mdi:roller-shade", "Rollos", covers.length > 1 ? [all("mdi:arrow-up-circle-outline", covers, "open_cover"), all("mdi:arrow-down-circle-outline", covers, "close_cover")] : []),
       ...covers.map((id) => make(id, false))
     );
-  if (climate.length) cards.push(head("mdi:radiator", "Heizung"), ...climate.map((id) => make(id, false, { badge: undefined, value: { attribute: "temperature" } })));
+  // Regelt die Raumheizung den Raum, reicht ihre Karte. Die Thermostate darin stellt sie selbst.
+  const smart = climate.filter((id) => (hass.entities[id] || {}).platform === "raumheizung");
+  if (smart.length) cards.push(head("mdi:radiator", "Heizung"), ...smart.map((entity) => ({ type: HEATING, style: "glass", entity, name: "Heizung", icon: "mdi:radiator" })));
+  else if (climate.length) cards.push(head("mdi:radiator", "Heizung"), ...climate.map((id) => make(id, false, { badge: undefined, value: { attribute: "temperature" } })));
   if (devices.length) cards.push(head("mdi:devices", "Geräte"), ...devices.map((id) => (is("media_player", "vacuum", "lock")(id) ? make(id, false) : withWidth(make(id, true), 6))));
   if (values.length) cards.push(head("mdi:gauge", "Messwerte"), ...values.map((id) => withWidth(make(id, true), 6)));
   return { style: "glass", ...(badges.length ? { sub_buttons: badges } : {}), cards };
@@ -1845,7 +2337,7 @@ const LABELS = {
   sub_buttons: "Sub-Buttons", expand_buttons: "Buttons zum Aufklappen", sub_button_layout: "Platz der Sub-Buttons",
   tap_action: "Antippen", hold_action: "Lange drücken", rooms: "Räume", active_color: "Farbe bei Licht an",
   opacity: "Deckkraft", blur: "Unschärfe dahinter", fixed: "Fest am unteren Rand",
-  area: "Nur dieser Raum (leer = ganzes Haus)", size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
+  area: "Nur dieser Raum (leer = ganzes Haus)", count_area: "In welchem Raum zählen? (leer = ganzes Haus)", size: "Größe", sub_button_size: "Größe", min: "Kleinster Wert", max: "Größter Wert", confirmation: "Vorher nachfragen", show_state: "Zustand anzeigen", title: "Titel (leer = Name)", navigation_path: "Seite", width: "Breite (leer = automatisch)",
 };
 const field = (label, selector) => ({ label, selector });
 const RULE_FIELDS = {
@@ -1944,6 +2436,8 @@ const KINDS = {
     return [box];
   }],
   separator: ["Trennzeile", "Überschrift, auch mit Buttons", () => [h("span", "sep", ico("mdi:floor-lamp"), txt("em", "", "Lampen"), h("u"), mini("mdi:lightbulb"))]],
+  heating: ["Heizung", "Temperatur, Zeitplan, Betriebsart", () => [mini("mdi:radiator", "", ORANGE), h("span", "deg", ico("mdi:minus"), txt("em", "", "21,0°"), ico("mdi:plus"))]],
+  windows: ["Fenster und Türen", "Offene oben, einzeln anklickbar", () => [mini("mdi:window-open-variant", "Bad", BLUE), mini("mdi:door-open", "Balkon", BLUE), mini("mdi:window-closed-variant", "Küche")]],
   slider: ["Regler", "Lampe, Rollo, Lautstärke", () => [mini("mdi:lightbulb", "", YELLOW), h("span", "knob")]],
 };
 
@@ -2030,6 +2524,8 @@ const EDITOR_STYLE = `
   .lines em::after { content: ""; margin-left: auto; width: 45%; height: 9px; border-radius: 5px; background: var(--c); }
   .sep { display: flex; align-items: center; gap: 6px; width: 100%; --mdc-icon-size: 18px; } .sep em { font-size: 13px; font-weight: 500; }
   .sep u { flex: 1; height: 3px; border-radius: 2px; background: var(--secondary-text-color); opacity: .4; }
+  .deg { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 18px; background: var(--card-background-color, #fff); border: 1px solid var(--divider-color); --mdc-icon-size: 16px; } .deg em { font-size: 14px; font-weight: 500; }
+  .member { display: flex; align-items: center; } .member .check { flex: 1; min-width: 0; overflow-wrap: anywhere; } .member input { flex: none; }
   .knob { width: 74px; height: 28px; border-radius: 14px; background: linear-gradient(90deg, ${YELLOW} 65%, color-mix(in srgb, ${YELLOW} 35%, transparent) 65%); }
   .order { display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 6px 4px 6px 10px; margin-bottom: 6px; border-radius: 14px; background: var(--secondary-background-color); user-select: none; -webkit-user-select: none; }
   .order span { flex: 1; min-width: 0; margin-left: 10px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
@@ -2146,6 +2642,11 @@ class TafelEditor extends HTMLElement {
     const style = document.createElement("style");
     style.textContent = EDITOR_STYLE;
     this.shadowRoot.append(style, this._root);
+  }
+
+  disconnectedCallback() {
+    if (this._heatOff) this._heatOff();
+    this._heatOff = undefined;
   }
 
   setConfig(config) {
@@ -2474,7 +2975,7 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Was möchtest du anlegen?",
       content: [
-        this._kinds(["button", "stack", "bar", "lights", "gauge", "separator"], (key) => {
+        this._kinds(["button", "stack", "bar", "lights", "heating", "windows", "gauge", "separator"], (key) => {
           if (key === "button") return device(this._pickDevice([]));
           if (key === "gauge")
             return device({
@@ -2485,30 +2986,225 @@ class TafelEditor extends HTMLElement {
           if (key === "separator") return this._set([], { ...outer, type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" });
           if (key === "stack") return this._retype({ ...outer, type: STACK, ...TafelQuerstapel.getStubConfig() });
           if (key === "bar") return this._retype({ type: "custom:tafel-raumleiste", ...TafelRaumleiste.getStubConfig() });
-          return this._retype({ ...outer, type: "custom:tafel-lichter" });
+          return this._retype({ ...outer, type: COUNTS[key].type });
         }),
+      ],
+    };
+  }
+
+  _check(label, on, change) {
+    const box = h("input");
+    box.type = "checkbox";
+    box.checked = on;
+    box.addEventListener("change", () => change(box.checked));
+    const el = h("label", "check", box);
+    el.append(label);
+    return el;
+  }
+
+  /** Echte Karte als Vorschau, in Pop-ups mit den Teilen daneben. */
+  _listPreview(path) {
+    if (path[path.length - 3] === "popup") return this._designer(path.slice(0, -3), path[path.length - 1]);
+    return null;
+  }
+
+  _untouched(path) {
+    return !path.length && Object.keys(this._get(path)).every((k) => k === "type" || OUTER.includes(k)) ? this._toKinds() : undefined;
+  }
+
+  _listStyle(path) {
+    const c = this._get(path);
+    return [
+      txt("h3", "", "Aussehen"),
+      this._segment([[undefined, "Glas"], ["solid", "Farbig"]], c.style === "solid" ? "solid" : undefined, (v) => this._set([...path, "style"], v)),
+    ];
+  }
+
+  /** Zeile, die zur Auswahl der einzelnen Geräte führt. */
+  _membersRow(path, kind, icon, title) {
+    const c = this._get(path);
+    const all = membersOf(this._hass, kind, { area: c.area, include: c.include });
+    const out = all.filter((id) => list(c.exclude).includes(id)).length;
+    return this._row(icon, title, out ? `${all.length - out} von ${all.length}, ${out} ausgeblendet` : `Alle ${all.length}`, () => this._go("members", { path, kind, title }));
+  }
+
+  _page_members({ path, kind, title }) {
+    const c = this._get(path);
+    const hass = this._hass;
+    const out = list(c.exclude);
+    const save = (next) => this._set([...path, "exclude"], next.length ? next : undefined, false);
+    const ids = membersOf(hass, kind, { area: c.area, include: c.include }).sort((a, b) => entityName(hass, a).localeCompare(entityName(hass, b)));
+    return {
+      title,
+      content: [
+        txt("p", "hint", "Häkchen weg: steht nicht in der Liste und zählt nicht mit. Neue Geräte sind von selbst dabei."),
+        ...ids.map((id) => {
+          const area = (hass.areas || {})[areaOf(hass, id)];
+          const name = entityName(hass, id);
+          const label = area && !name.toLowerCase().includes(area.name.toLowerCase()) ? `${name} (${area.name})` : name;
+          const box = this._check(label, !out.includes(id), (on) => {
+            const now = list(this._get([...path, "exclude"]));
+            save(on ? now.filter((x) => x !== id) : [...now, id]);
+          });
+          if (kind !== "windows") return box;
+          const more = h("button", "icon", ico("mdi:tune"));
+          more.setAttribute("aria-label", `${name} einstellen`);
+          more.addEventListener("click", () => this._go("item", { path: [...path, "items", id] }));
+          return h("div", "member", box, more);
+        }),
+        !ids.length && txt("p", "note", kind === "windows" ? "Keine Fenster- oder Türsensoren gefunden." : "Nichts gefunden."),
+        kind === "windows" &&
+          this._row("mdi:plus", "Anderen Sensor hinzufügen", "Falls ein Fenster oder eine Tür fehlt", () =>
+            this._go("device", {
+              title: "Welcher Sensor?",
+              filter: (id) => domainOf(id) === "binary_sensor" && !ids.includes(id),
+              pick: (id) => {
+                this._stack.pop();
+                this._set([...path, "include"], [...list(c.include), id]);
+              },
+            }), { end: "" }),
       ],
     };
   }
 
   _page_lights({ path }) {
     const c = this._get(path);
-    const off = h("input");
-    off.type = "checkbox";
-    off.checked = c.show_off !== false;
-    off.addEventListener("change", () => this._set([...path, "show_off"], off.checked ? undefined : false));
-    const label = h("label", "check", off);
-    label.append("Ausgeschaltete Lichter zeigen");
     return {
       title: "Lichterliste",
-      back: !path.length && Object.keys(c).every((k) => k === "type" || OUTER.includes(k)) ? this._toKinds() : undefined,
+      back: this._untouched(path),
       content: [
-        txt("p", "hint", "Zeigt alle Lichter mit Regler, die eingeschalteten oben. Neue Lichter erscheinen von selbst."),
+        this._listPreview(path),
+        txt("p", "hint", "Zeigt alle Lichter mit Regler, die eingeschalteten oben."),
+        this._membersRow(path, "lights", "mdi:lightbulb-group", "Welche Lichter?"),
+        ...this._sizePick("Größe der Buttons", path, "size"),
+        txt("h3", "", "Nebeneinander"),
+        this._segment([[undefined, "1"], [2, "2"]], Number(c.columns) === 2 ? 2 : undefined, (v) => this._set([...path, "columns"], v)),
+        ...this._listStyle(path),
+        this._check("Ausgeschaltete Lichter zeigen", c.show_off !== false, (on) => this._set([...path, "show_off"], on ? undefined : false)),
         this._form([{ name: "area", selector: { area: {} } }], c, (v) => this._set(path, v, false)),
-        label,
-        txt("h3", "", "Aussehen"),
-        this._segment([[undefined, "Glas"], ["solid", "Farbig"]], c.style === "solid" ? "solid" : undefined, (v) => this._set([...path, "style"], v)),
         path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  _page_windows({ path }) {
+    const c = this._get(path);
+    return {
+      title: "Fenster und Türen",
+      back: this._untouched(path),
+      content: [
+        this._listPreview(path),
+        txt("p", "hint", "Zeigt alle Fenster und Türen mit Sensor, die offenen oben. Antippen zeigt, wann es auf und zu war."),
+        this._membersRow(path, "windows", "mdi:window-open-variant", "Welche Fenster und Türen?"),
+        txt("p", "hint", "Dort kannst du auch für jedes einzeln Name, Pop-up und Aktion festlegen."),
+        ...this._sizePick("Größe der Buttons", path, "size"),
+        txt("h3", "", "Nebeneinander"),
+        this._segment([[undefined, "1"], [2, "2"]], Number(c.columns) === 2 ? 2 : undefined, (v) => this._set([...path, "columns"], v)),
+        ...this._listStyle(path),
+        this._check("Geschlossene zeigen", c.show_off !== false, (on) => this._set([...path, "show_off"], on ? undefined : false)),
+        this._form([{ name: "area", selector: { area: {} } }], c, (v) => this._set(path, v, false)),
+        path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  /** Ein einzelnes Fenster. Gespeichert wird nur, was vom Üblichen abweicht. */
+  _page_item({ path }) {
+    const id = path[path.length - 1];
+    const c = this._get(path) || {};
+    const st = this._hass.states[id];
+    const tap = c.tap_action ? "Eigene Aktion" : c.popup ? "Öffnet das Pop-up" : "Zeigt, wann es auf und zu war";
+    return {
+      title: c.name || entityName(this._hass, id),
+      content: [
+        st && txt("p", "hint", stateSinceText(this._hass, st)),
+        this._row("mdi:format-text", "Name und Symbol", c.name || "Wie das Gerät", () => this._go("name", { path })),
+        this._row("mdi:window-maximize", "Pop-up", this._popupInfo(c.popup), () => this._go("popup", { path })),
+        txt("h3", "", `Antippen: ${tap}`),
+        this._form([{ name: "tap_action", selector: { ui_action: {} } }], c, (v) => this._set(path, Object.keys(v).length ? v : undefined, false)),
+        Object.keys(c).length > 0 && this._delete("Alles zurücksetzen", () => this._set(path, undefined)),
+      ],
+    };
+  }
+
+  _page_heating({ path }) {
+    const c = this._get(path);
+    if (!this._heatOff) {
+      // Raumnamen und Betriebsart kommen aus der Raumheizung, falls sie installiert ist.
+      this._heatOff = watchHeat(this._hass, () => {
+        const page = this._stack[this._stack.length - 1] || this._home();
+        const at = getAt(this._config, page.path || []);
+        if (heat.data !== this._heatSeen && !!heat.data !== !!this._heatSeen && at && at.type === HEATING) this._render();
+        this._heatSeen = heat.data;
+      });
+      this._heatSeen = heat.data;
+    }
+    const all = heatRooms(this._hass);
+    const put = (key) => (v) => this._set([...path, key], v);
+    const one = !!c.entity;
+    return {
+      title: "Heizung",
+      back: this._untouched(path),
+      content: [
+        this._listPreview(path),
+        heat.data && txt("p", "hint", "Bedient deine Raumheizung. Zeitpläne und Regeln stellst du weiter dort ein."),
+        heat.data === null && txt("p", "hint", "Zeigt die Thermostate aus Home Assistant. Zeitplan und Betriebsart gibt es mit der Integration Raumheizung."),
+        this._segment([["all", "Alle Räume"], ["one", "Ein Raum"]], one ? "one" : "all", (v) => {
+          const { entity, name, icon, exclude, ...rest } = this._get(path);
+          this._set(path, v === "one" && all.length ? { ...rest, entity: all[0].id } : rest);
+        }),
+        ...(one
+          ? [txt("h3", "", "Welcher Raum?"), ...all.map((x) => this._row(x.icon, x.name, `${degrees(x.temp)}, ${x.text}`, () => put("entity")(x.id), { cls: x.id === c.entity ? "on" : "", end: x.id === c.entity ? "mdi:check-circle" : "mdi:circle-outline" })),
+              this._form(NAME_SCHEMA, c, (v) => this._set(path, v, false))]
+          : [txt("h3", "", "Welche Räume?"), ...all.map((x) => this._check(x.name, !list(c.exclude).includes(x.id), (on) => {
+              const next = on ? list(this._get([...path, "exclude"])).filter((id) => id !== x.id) : [...list(this._get([...path, "exclude"])), x.id];
+              this._set([...path, "exclude"], next.length ? next : undefined, false);
+            }))]),
+        !all.length && heat.data !== undefined && txt("p", "note", "Keine Heizung gefunden."),
+        ...(heat.data
+          ? [txt("h3", "", "Anzeigen"),
+              !one && this._check("Betriebsart (Zeitplan, Eco, Abwesend, Aus)", c.modes !== false, (on) => this._set([...path, "modes"], on ? undefined : false, false)),
+              this._check("Zeitplan von heute", c.plan !== false, (on) => this._set([...path, "plan"], on ? undefined : false, false))]
+          : []),
+        ...this._sizePick("Größe", path, "size"),
+        ...this._listStyle(path),
+        path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  /* --- Seite: Anzahl --- */
+
+  _countInfo(c) {
+    const kinds = countKinds(c);
+    if (!kinds.length) return "Aus";
+    return kinds.map((k) => ({ lights: "Lichter", windows: "Fenster", heating: "Heizung" })[k]).join(", ") + (c.count === undefined ? " (automatisch)" : "");
+  }
+
+  _countRow(path) {
+    return this._row("mdi:counter", "Anzahl anzeigen", this._countInfo(this._get(path)), () => this._go("count", { path }));
+  }
+
+  _page_count({ path }) {
+    const c = this._get(path);
+    const kinds = countKinds(c);
+    const auto = autoCounts(c);
+    const own = kinds.some((k) => !listsIn(c.popup).some((x) => x.kind === k));
+    return {
+      title: "Anzahl anzeigen",
+      content: [
+        path[0] === "rooms" ? this._barPreview({ selected: path[1] }) : this._cardPreview(path),
+        txt("p", "hint", "Steht im Pop-up eine Liste, ist ihre Zahl von selbst da. Ist nichts an oder offen, verschwindet sie."),
+        ...Object.keys(COUNTS).map((key) =>
+          this._check(COUNTS[key].label, kinds.includes(key), (on) => {
+            const next = Object.keys(COUNTS).filter((k) => (k === key ? on : kinds.includes(k)));
+            const same = next.length === auto.length && next.every((k) => auto.includes(k));
+            // Heißt der Button wie ein Bereich, zählt er von selbst nur dort.
+            const area = on && !countArea(c) && this._areas().find((a) => a.name === c.name);
+            this._set(path, setAt(setAt(c, ["count"], same ? undefined : next.length ? next : false), ["count_area"], area ? area.area_id : c.count_area));
+          })
+        ),
+        own && this._form([{ name: "count_area", selector: { area: {} } }], { count_area: countArea(c) }, (v) => this._set([...path, "count_area"], v.count_area, false)),
       ],
     };
   }
@@ -2561,6 +3257,7 @@ class TafelEditor extends HTMLElement {
             if (inPopup) this._set(path, withWidth(stack, 12));
             else this._retype(stack);
           }),
+        c.layout !== "gauge" && c.layout !== "separator" && this._countRow(path),
         inPopup && this._widthAndPlace(path),
         this._more(CARD_SCHEMA, path, { sub_button_layout: "inline" }),
       ],
@@ -2615,7 +3312,7 @@ class TafelEditor extends HTMLElement {
   }
 
   _page_name({ path }) {
-    const c = this._get(path);
+    const c = this._get(path) || {};
     const suggested = ["mdi:power", "mdi:lightbulb", "mdi:sofa", "mdi:fridge", "mdi:bed", "mdi:bathtub", "mdi:television", "mdi:coffee", "mdi:star"];
     const chips = h(
       "div",
@@ -2635,7 +3332,7 @@ class TafelEditor extends HTMLElement {
         h("div", "", this._form(NAME_SCHEMA, c, (v) => this._set(path, v, false))),
         txt("h3", "", "Schnellauswahl"),
         chips,
-        !isCard && txt("p", "hint", "Ohne Namen wird nur das Symbol gezeigt."),
+        !isCard && path[path.length - 2] !== "items" && txt("p", "hint", "Ohne Namen wird nur das Symbol gezeigt."),
       ],
     };
   }
@@ -2922,7 +3619,7 @@ class TafelEditor extends HTMLElement {
         this._go("area", {
           pick: (area) => {
             this._stack.pop();
-            this._createPopup(path, { ...(this._get(path).popup || {}), ...suggestPopup(this._hass, area) });
+            this._createPopup(path, { ...((this._get(path) || {}).popup || {}), ...suggestPopup(this._hass, area) });
           },
         })
       ),
@@ -2936,7 +3633,7 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Welches Pop-up kopieren?",
       content: [
-        list((this._get(path).popup || {}).cards).length && txt("p", "note", "Der bisherige Inhalt dieses Pop-ups wird ersetzt."),
+        list(((this._get(path) || {}).popup || {}).cards).length && txt("p", "note", "Der bisherige Inhalt dieses Pop-ups wird ersetzt."),
         ...this._otherPopups(path).map((o) =>
           this._row("mdi:window-maximize", o.label, this._popupInfo(o.popup), () => {
             const { title: _t, icon: _i, ...copy } = JSON.parse(JSON.stringify(o.popup));
@@ -3172,7 +3869,15 @@ class TafelEditor extends HTMLElement {
         inStack ? { ...suggestCard(hass, id, true), ...(switchable(id) ? {} : { tap_action: { action: "more-info" } }) } : withWidth(suggestCard(hass, id), 12)
       ),
       stack: () => append({ type: STACK, columns: 4, cards: [] }),
-      lights: () => append({ type: "custom:tafel-lichter" }),
+      lights: () => append({ type: LIGHTS }),
+      windows: () => append({ type: WINDOWS }),
+      heating: () => {
+        // Im Pop-up eines Raums gleich dessen Heizung vorschlagen.
+        const owner = this._get(path.slice(0, -2)) || {};
+        const area = countArea(owner) || (Object.values(hass.areas || {}).find((a) => a.name === owner.name) || {}).area_id;
+        const entity = area && membersOf(hass, "heating", { area })[0];
+        append({ type: HEATING, ...(entity ? { entity } : {}) });
+      },
       slider: device("Was möchtest du regeln?", (id, st) => !!sliderOf(st), (id) => ({ ...suggestCard(hass, id, true), slider: true, ...(domainOf(id) === "light" ? { secondary: "last_changed" } : {}) })),
       gauge: device("Welcher Wert?", (id, st) => isNumeric(st), (id) => withWidth({ type: "custom:tafel-card", entity: id, name: entityName(hass, id), layout: "gauge", ...(glass ? {} : { color: BLUE }) }, 3)),
       separator: () => append({ type: "custom:tafel-card", layout: "separator", icon: "mdi:shape", name: "Überschrift" }),
@@ -3184,7 +3889,7 @@ class TafelEditor extends HTMLElement {
       content: inStack
         ? [this._kinds(["button", "gauge"], pick), blank, other]
         : [
-            this._kinds(["button", "stack", "slider", "gauge", "separator", "lights"], pick),
+            this._kinds(["button", "stack", "slider", "lights", "heating", "windows", "gauge", "separator"], pick),
             this._row("mdi:lightbulb", "Schalter", "Klein, Antippen schaltet direkt", device("Welches Gerät schalten?", switchable, (id) => withWidth(suggestCard(hass, id, true), 6))),
             this._row("mdi:thermometer", "Messwert", "Temperatur, Fenster, Strom …", device("Welcher Messwert?", (id) => ["sensor", "binary_sensor"].includes(domainOf(id)), (id) => withWidth(suggestCard(hass, id, true), 6))),
             this._row("mdi:cctv", "Kamera", "Livebild", device("Welche Kamera?", (id) => domainOf(id) === "camera", (id) => ({ type: "picture-entity", entity: id, camera_view: "live", show_name: false, show_state: false }))),
@@ -3232,7 +3937,9 @@ class TafelEditor extends HTMLElement {
     if (!c) return { title: "", content: [] };
     if (c.type === "custom:tafel-card") return this._page_card({ path });
     if (c.type === STACK) return this._page_stack({ path });
-    if (c.type === "custom:tafel-lichter") return this._page_lights({ path });
+    if (c.type === LIGHTS) return this._page_lights({ path });
+    if (c.type === WINDOWS) return this._page_windows({ path });
+    if (c.type === HEATING) return this._page_heating({ path });
     const slot = h("div");
     loadCardEditors().then(() => {
       const el = document.createElement("hui-card-element-editor");
@@ -3437,6 +4144,7 @@ class TafelEditor extends HTMLElement {
         txt("h3", "", "Button in der Leiste"),
         this._row("mdi:format-text", "Name und Symbol", r.name || "", () => this._go("name", { path })),
         this._row("mdi:palette", "Farben", r.color ? colorName(r.color) : "Wie die Leiste", () => this._go("colors", { path, kind: "room" })),
+        this._countRow(path),
         ...this._move(["rooms"], path[1], this._config.rooms.length),
         this._more(BUTTON_SCHEMA, path),
         this._delete("Raum löschen", () => {
@@ -3494,6 +4202,16 @@ class TafelLichterEditor extends TafelEditor {
     return { name: "lights", path: [] };
   }
 }
+class TafelFensterEditor extends TafelEditor {
+  _home() {
+    return { name: "windows", path: [] };
+  }
+}
+class TafelHeizungEditor extends TafelEditor {
+  _home() {
+    return { name: "heating", path: [] };
+  }
+}
 class TafelQuerstapelEditor extends TafelEditor {
   _home() {
     return { name: "stack", path: [] };
@@ -3528,13 +4246,17 @@ define("tafel-lichter", TafelLichter);
 define("tafel-querstapel", TafelQuerstapel);
 define("tafel-querstapel-editor", TafelQuerstapelEditor);
 define("tafel-lichter-editor", TafelLichterEditor);
+define("tafel-fenster", TafelFenster);
+define("tafel-fenster-editor", TafelFensterEditor);
+define("tafel-heizung", TafelHeizung);
+define("tafel-heizung-editor", TafelHeizungEditor);
 define("tafel-card-editor", TafelCardEditor);
 define("tafel-raumleiste-editor", TafelRaumleisteEditor);
 
 window.customCards = window.customCards || [];
 // Home Assistant sucht den Namen im Fenstertitel mit find() in dieser Liste. Die Arten ohne eigenen Eintrag
 // bekommen ihn hier, sonst stünde dort nur „-Karte anpassen“. In der Auswahl selbst erscheinen sie nicht.
-const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter" };
+const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter", "tafel-fenster": "Tafel Fenster", "tafel-heizung": "Tafel Heizung" };
 Object.defineProperty(window.customCards, "find", {
   configurable: true,
   writable: true,
@@ -3547,6 +4269,6 @@ window.customCards.push({
   type: "tafel-card",
   name: "Tafel Card",
   preview: true,
-  description: "Button, Querstapel, Raumleiste, Lichterliste, Rundanzeige oder Trennzeile",
+  description: "Button, Querstapel, Raumleiste, Lichterliste, Heizung, Fenster, Rundanzeige oder Trennzeile",
 });
 console.info(`%c TAFEL-CARD %c ${VERSION} `, `background:${BLUE};color:#fff;font-weight:700`, `background:${YELLOW};color:#15181c`);
