@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.12.1";
+const VERSION = "0.13.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -505,6 +505,14 @@ const STYLE = `
   @container (max-width: 345px) { .grouped > .top { gap: 8px; } .grouped > .top .main { gap: 10px; } .grouped > .top .slider { flex-basis: 27%; } .grouped .chev { width: 40px; } }
   @container (max-width: 290px) { :host([glass]) .grouped .members { margin-left: 0; padding-left: 0; border: 0; } .grouped .members { --narrow: 56px; --share: 30%; } .grouped > .top { flex-wrap: wrap; } .grouped > .top .main { flex: 1 1 calc(100% - 60px); } .grouped > .top .chev { order: 1; } .grouped > .top .slider { order: 2; flex: 1 1 100%; } }
   :host([half]) .grouped > .top .main { flex: 1 1 calc(100% - 60px); } :host([half]) .grouped > .top .chev { order: 1; } :host([half]) .grouped > .top .slider { order: 2; flex: 1 1 100%; }
+  :host([narrow]) .top { flex-wrap: wrap; } :host([narrow]) .main { flex: 1 1 150px; gap: 10px; } :host([narrow]) .top > .slider { flex: 1 1 130px; }
+  :host([narrow][glass]) .main > ha-icon, :host([narrow][glass]) .main > ha-state-icon { width: calc(40px * var(--s, 1)); height: calc(40px * var(--s, 1)); }
+  :host([narrow][layout="separator"]) .main { flex: 0 1 auto; }
+  .cover { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 230px; margin-bottom: 10px; border-radius: 16px; overflow: hidden; display: grid; place-items: center; background: color-mix(in srgb, currentColor 10%, transparent); --mdc-icon-size: 56px; }
+  .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .keys { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; } .keys button { flex: none; width: 46px; height: 46px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, currentColor 14%, transparent); }
+  .keys .play { width: 52px; height: 52px; background: ${BLUE}; color: #fff; } .keys .slider { flex: 1 1 100px; min-width: 50px; } .keys .slider:first-child { margin: 0; }
+  :host([layout="media"]) .main { flex: 1 1 100%; } :host([layout="media"]) .name, :host([layout="media"]) .sub { white-space: normal; overflow-wrap: anywhere; }
   :host([compact]) .grouped .chev, :host([compact]) .members { display: none; }
   .blink { animation: blink 1s ease-in-out infinite; }
   .ok { animation: ok .5s ease-out; }
@@ -539,6 +547,9 @@ const POPUP_STYLE = `
   .body { position: relative; border-radius: 0 0 var(--tafel-radius, 18px) var(--tafel-radius, 18px); min-height: 0; padding: 16px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 10px;
     grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: start; }
   .body > * { min-width: 0; }
+  .body.cols { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 20px; }
+  .col { display: grid; gap: 10px; grid-template-columns: repeat(12, minmax(0, 1fr)); align-content: start; } .col > * { min-width: 0; }
+  .col > tafel-kalender, .col > tafel-standort { grid-column: 1 / -1 !important; }
   .extra { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: 0 1 auto; }
   .extra:empty { display: none; }
   .extra .btn { height: 38px; padding: 0 9px; gap: 4px; font-size: 14px; } .extra .btn ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; display: block; }
@@ -588,6 +599,56 @@ const columnsOf = (cfg) => {
   const cols = Number(cfg.grid_options && cfg.grid_options.columns);
   return cols ? Math.min(12, Math.max(1, cols)) : 12;
 };
+
+/* Pop-ups mit mehreren Spalten. Die Spalte steht in view_layout, das lassen auch fremde Karten zu. */
+const COLUMN_NAMES = { 2: ["Links", "Rechts"], 3: ["Links", "Mitte", "Rechts"] };
+const popupColumns = (p) => Math.min(3, Math.max(1, Math.round(Number(p && p.columns)) || 1));
+const ownColumn = (cfg) => Number(cfg && cfg.view_layout && cfg.view_layout.column) || 0;
+const columnOf = (cfg, n) => Math.min(n, Math.max(1, ownColumn(cfg)));
+const withColumn = (card, column) => ({ ...card, view_layout: { ...(card.view_layout || {}), column } });
+const isHeader = (c) => !!c && ((c.type === "custom:tafel-card" && c.layout === "separator") || c.type === "heading");
+
+/** Abschnitte: eine Überschrift mit allem, was darunter gehört. Liefert Listen von Positionen. */
+function sectionsOf(cards, indexes = cards.map((_, i) => i)) {
+  const out = [];
+  let open;
+  indexes.forEach((i) => {
+    if (isHeader(cards[i])) out.push((open = [i]));
+    else if (open) open.push(i);
+    else out.push([i]);
+  });
+  return out;
+}
+
+/** Karten sinnvoll verteilen: links Licht und Heizung, dann Rollos und Fenster, rechts Medien und der Rest. */
+function spreadColumns(cards, n) {
+  const groups = sectionsOf(cards);
+  const wish = (group) => {
+    const parts = group.map((i) => cards[i]);
+    const main = parts.filter((c) => !isHeader(c));
+    const kinds = (main.length ? main : parts).flatMap((c) => (c.type === LIGHTS || c.type === HEATING ? ["light"] : c.type === WINDOWS ? ["binary_sensor"] : [...collectEntities(c)].map(domainOf)));
+    const left = kinds.some((k) => k === "light" || k === "climate");
+    if (n === 2) return left ? 1 : 2;
+    return left ? 1 : kinds.some((k) => k === "cover" || k === "binary_sensor") ? 2 : 3;
+  };
+  let to = groups.map(wish);
+  if (new Set(to).size < Math.min(n, groups.length)) {
+    // Sonst bliebe eine Spalte leer: der Reihe nach gleichmäßig füllen.
+    const size = groups.map((g) => g.reduce((sum, i) => sum + columnsOf(cards[i]) / 12, 0));
+    const share = size.reduce((a, b) => a + b, 0) / n;
+    let column = 1;
+    let sum = 0;
+    to = groups.map((_, i) => {
+      const rest = groups.length - i;
+      if (sum > 0 && column < n && (sum + size[i] / 2 > share * column || rest <= n - column)) column++;
+      sum += size[i];
+      return column;
+    });
+  }
+  const out = [...cards];
+  groups.forEach((g, i) => g.forEach((k) => (out[k] = withColumn(cards[k], to[i]))));
+  return out;
+}
 
 /** Erzeugt Karten für owner._cards und tauscht sie aus, wenn sie (z. B. aus HACS nachgeladen) darum bitten. */
 function cardMaker(helpers, owner, prepare) {
@@ -672,7 +733,9 @@ class TafelPopup extends HTMLElement {
   async _loadCards() {
     const hass = this._host._hass;
     const { config } = this._opts;
-    const configs = [...(config.area ? areaCards(hass, config.area) : []), ...list(config.cards).filter(Boolean)];
+    this._cols = popupColumns(config);
+    const auto = config.area ? areaCards(hass, config.area) : [];
+    const configs = [...(this._cols > 1 ? spreadColumns(auto, this._cols) : auto), ...list(config.cards).filter(Boolean)];
     if (!configs.length) {
       const empty = h("div", "empty");
       empty.textContent = config.area ? "In diesem Bereich wurden keine Geräte gefunden." : "Noch keine Karten in diesem Fenster.";
@@ -686,7 +749,27 @@ class TafelPopup extends HTMLElement {
       card.toggleAttribute("compact", columnsOf(cfg) <= 3);
     });
     this._cards = configs.map(create);
-    this._body.append(...this._cards);
+    if (this._cols > 1) {
+      this._order = configs.map((cfg) => columnOf(cfg, this._cols));
+      this._arrange();
+    } else this._body.append(...this._cards);
+  }
+
+  /** Karten auf die Spalten verteilen: am Handy eine, auf dem hochkanten Tablet höchstens zwei. */
+  _arrange() {
+    if (!this._order) return;
+    const vw = document.documentElement.clientWidth;
+    const n = vw < 600 ? 1 : vw < 1000 ? Math.min(2, this._cols) : this._cols;
+    if (n !== this._shown) {
+      this._shown = n;
+      const columns = Array.from({ length: n }, () => h("div", "col"));
+      for (let c = 1; c <= this._cols; c++) this._cards.forEach((card, i) => this._order[i] === c && columns[Math.min(c, n) - 1].append(card));
+      this._body.classList.add("cols");
+      this._body.style.setProperty("--cols", n);
+      this._body.replaceChildren(...columns);
+    }
+    const width = n > 1 ? this._body.clientWidth / n : 0;
+    this._cards.forEach((card) => card.toggleAttribute("narrow", width > 0 && width < 375));
   }
 
   /** Fenster in die Mitte oder an den Button setzen. */
@@ -701,15 +784,19 @@ class TafelPopup extends HTMLElement {
     const above = rect.top > vh - rect.bottom;
     const space = (above ? rect.top : vh - rect.bottom) - gap - 8;
     // Auf dem Handy oder bei zu wenig Platz immer in die Mitte.
-    const anchored = wanted === "button" && vw >= 600 && space >= 240 && rect.width > 0;
+    const cols = popupColumns(config);
+    const anchored = cols === 1 && wanted === "button" && vw >= 600 && space >= 240 && rect.width > 0;
     this.classList.toggle("anchored", anchored);
     // Drei Viertel des Bildschirms, auf dem Handy die volle Breite.
-    const big = !!config.big && vw >= 600;
+    const big = (!!config.big || cols === 3) && vw >= 600;
     this.classList.toggle("big", big);
-    const width = big ? Math.round(vw * 0.75) : Math.min(Number(config.width) || (anchored && config.style !== "glass" ? 460 : 560), vw - 16);
+    // Zwei Spalten brauchen weniger, auf dem hochkanten Tablet aber fast die ganze Breite.
+    const share = cols > 1 && vw < 1000 ? 0.92 : cols === 2 ? 0.58 : 0.75;
+    const width = big || (cols > 1 && vw >= 600) ? Math.round(vw * share) : Math.min(Number(config.width) || (anchored && config.style !== "glass" ? 460 : 560), vw - 16);
     if (!anchored) {
       s.width = s.left = s.top = s.bottom = s.maxHeight = "";
       s.maxWidth = `${width}px`;
+      this._arrange();
       return;
     }
     const mid = rect.left + rect.width / 2;
@@ -1191,6 +1278,53 @@ class TafelCard extends TafelBase {
     if (!this._sliding && Date.now() > (this._slideHold || 0)) this._showSlide(s.value);
   }
 
+  /** Großer Media Player: Bild, Titel, Tasten und Lautstärke. */
+  _buildMedia() {
+    const img = h("img");
+    img.alt = "";
+    img.addEventListener("error", () => (img.hidden = true));
+    img.addEventListener("load", () => (img.hidden = false));
+    this._cover = h("div", "cover", ico("mdi:music"), img);
+    this._cover.img = img;
+    const key = (icon, label, service, cls = "") => {
+      const b = h("button", `press ${cls}`, ico(icon));
+      b.setAttribute("aria-label", label);
+      if (!this.editing)
+        b.addEventListener("click", () => this._hass.callService("media_player", service, {}, { entity_id: this._config.entity }).catch((err) => console.error("tafel-card:", err)));
+      return b;
+    };
+    this._keys = {
+      power: key("mdi:power", "Ein oder aus", "toggle"),
+      prev: key("mdi:skip-previous", "Zurück", "media_previous_track"),
+      play: key("mdi:play", "Wiedergabe oder Pause", "media_play_pause", "play"),
+      next: key("mdi:skip-next", "Weiter", "media_next_track"),
+    };
+    this._keyRow = h("div", "keys", ...Object.values(this._keys), this._buildSlider());
+    this._card.prepend(this._cover);
+    this._card.append(this._keyRow);
+  }
+
+  _updateMedia(st) {
+    const on = !!st && !["off", "standby", ...OFFLINE].includes(st.state);
+    const a = st ? st.attributes : {};
+    const can = (bit) => ((a.supported_features || 0) & bit) !== 0;
+    const playing = !!st && ["playing", "buffering"].includes(st.state);
+    this._cover.hidden = !on || (!a.entity_picture && !playing && st.state !== "paused");
+    const url = a.entity_picture ? (this._hass.hassUrl ? this._hass.hassUrl(a.entity_picture) : a.entity_picture) : "";
+    const img = this._cover.img;
+    if (!url) {
+      img.removeAttribute("src");
+      img.hidden = true;
+    } else if (img.getAttribute("src") !== url) img.src = url;
+    this._keys.power.hidden = !(on ? can(256) : can(128));
+    this._keys.prev.hidden = !on || !can(16);
+    this._keys.next.hidden = !on || !can(32);
+    this._keys.play.hidden = !on || !(can(1) || can(16384));
+    setIcon(this._keys.play.firstChild, playing ? "mdi:pause" : "mdi:play");
+    if (!on) this._slider.hidden = true;
+    this._keyRow.hidden = [...this._keyRow.children].every((x) => x.hidden);
+  }
+
   _updateGauge(st) {
     const c = this._config;
     const min = Number(c.min ?? 0);
@@ -1235,7 +1369,8 @@ class TafelCard extends TafelBase {
           this._update();
         },
       });
-    const subs = list(c.sub_buttons).filter(Boolean).map(make("sub_buttons"));
+    const media = c.layout === "media";
+    const subs = media ? [] : list(c.sub_buttons).filter(Boolean).map(make("sub_buttons"));
     const extra = list(c.expand_buttons).filter(Boolean).map(make("expand_buttons"));
     this._buttons = [...subs, ...extra];
 
@@ -1252,6 +1387,8 @@ class TafelCard extends TafelBase {
       this._main.prepend(arc);
     }
     this._card = h("div", "card", top);
+    this._keys = undefined;
+    if (media) this._buildMedia();
     if (subs.length || (edit && edit.plus)) {
       const inRow = c.sub_button_layout === "row";
       const box = h("div", inRow ? "row" : "subs", ...subs.map((b) => b.el));
@@ -1437,6 +1574,7 @@ class TafelCard extends TafelBase {
     else if (c.secondary === "state_since") sub = st ? stateSinceText(hass, st) : "";
     else if (counts.length && !c.secondary) sub = counts.map(([k, n], i) => (i ? k.text(n).toLowerCase() : k.text(n))).join(", ");
     else if (c.secondary === "last_changed") sub = st ? sinceText(hass, st) : "";
+    else if (c.layout === "media" && !c.secondary) sub = st ? [st.attributes.media_title, st.attributes.media_artist || st.attributes.media_series_title].filter(Boolean).join(", ") || resolveText(hass, { entity: c.entity }) : "";
     else if (c.layout && !c.secondary) sub = "";
     else if (c.secondary !== undefined && c.secondary !== "") sub = resolveText(hass, c.secondary, c.entity);
     else sub = c.entity ? resolveText(hass, { entity: c.entity }) : "";
@@ -1454,6 +1592,7 @@ class TafelCard extends TafelBase {
     this._buttons.forEach((x) => x.update(hass));
     this._updateSlider(st, glass ? tint || YELLOW : "currentColor");
     if (gauge) this._updateGauge(st);
+    if (this._keys) this._updateMedia(st);
   }
 }
 
@@ -4415,7 +4554,8 @@ function suggestPopup(hass, area) {
   const used = new Set([...badges.map((b) => b.entity), ...contacts, ...lights, ...covers, ...climate]);
   const rest = ids.filter((id) => !used.has(id));
   const values = rest.filter(is("sensor", "binary_sensor"));
-  const devices = rest.filter((id) => !values.includes(id));
+  const media = rest.filter(is("media_player"));
+  const devices = rest.filter((id) => !values.includes(id) && !media.includes(id));
 
   const cards = [];
   if (contacts.length)
@@ -4439,7 +4579,8 @@ function suggestPopup(hass, area) {
   const smart = climate.filter((id) => (hass.entities[id] || {}).platform === "raumheizung");
   if (smart.length) cards.push(head("mdi:radiator", "Heizung"), ...smart.map((entity) => ({ type: HEATING, style: "glass", entity, name: "Heizung", icon: "mdi:radiator" })));
   else if (climate.length) cards.push(head("mdi:radiator", "Heizung"), ...climate.map((id) => make(id, false, { badge: undefined, value: { attribute: "temperature" } })));
-  if (devices.length) cards.push(head("mdi:devices", "Geräte"), ...devices.map((id) => (is("media_player", "vacuum", "lock")(id) ? make(id, false) : withWidth(make(id, true), 6))));
+  if (media.length) cards.push(head("mdi:play-circle", "Medien"), ...media.map((id) => make(id, false)));
+  if (devices.length) cards.push(head("mdi:devices", "Geräte"), ...devices.map((id) => (is("vacuum", "lock")(id) ? make(id, false) : withWidth(make(id, true), 6))));
   if (values.length) cards.push(head("mdi:gauge", "Messwerte"), ...values.map((id) => withWidth(make(id, true), 6)));
   return { style: "glass", ...(badges.length ? { sub_buttons: badges } : {}), cards };
 }
@@ -4711,6 +4852,11 @@ const EDITOR_STYLE = `
   .order { display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 6px 4px 6px 10px; margin-bottom: 6px; border-radius: 14px; background: var(--secondary-background-color); user-select: none; -webkit-user-select: none; }
   .order span { flex: 1; min-width: 0; margin-left: 10px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
   .order .grip { width: 44px; height: 48px; display: grid; place-items: center; cursor: grab; touch-action: none; }
+  .colname { margin: 12px 14px 0; font-size: 14px; font-weight: 700; color: var(--secondary-text-color); } .colname + .grid { padding-top: 6px; }
+  .columns { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+  .column { min-width: 0; min-height: 110px; padding: 8px; border-radius: 14px; background: var(--secondary-background-color); display: flex; flex-direction: column; gap: 6px; } .column > b { font-size: 14px; padding: 2px 4px; }
+  .part { display: flex; align-items: center; gap: 7px; min-height: 46px; padding: 6px 8px; border-radius: 11px; background: var(--card-background-color, #fff); font-size: 14px; cursor: grab; user-select: none; -webkit-user-select: none; --mdc-icon-size: 20px; }
+  .part span { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; } .part ha-icon { flex: none; } .mark { height: 4px; border-radius: 2px; background: var(--primary-color); }
   .grid.stack { padding: 12px; }
   .grid.stack .cell { display: grid; }
 `;
@@ -5006,18 +5152,21 @@ class TafelEditor extends HTMLElement {
     return this._row("mdi:delete-outline", label, "", onClick, { cls: "del", end: "" });
   }
 
-  _move(path, index, count) {
+  /** order = Positionen, zwischen denen getauscht wird, z. B. nur die einer Spalte. */
+  _move(path, index, count, order = Array.from({ length: count }, (_, i) => i)) {
+    const at = order.indexOf(index);
     const swap = (by) => {
       const items = [...this._get(path)];
-      [items[index], items[index + by]] = [items[index + by], items[index]];
+      const to = order[at + by];
+      [items[index], items[to]] = [items[to], items[index]];
       const page = this._stack[this._stack.length - 1];
-      page.path = [...path, index + by];
+      page.path = [...path, to];
       this._set(path, items);
     };
     const a = txt("button", "", "Weiter nach vorne");
     const b = txt("button", "", "Weiter nach hinten");
-    a.disabled = index === 0;
-    b.disabled = index >= count - 1;
+    a.disabled = at <= 0;
+    b.disabled = at >= order.length - 1;
     a.addEventListener("click", () => swap(-1));
     b.addEventListener("click", () => swap(1));
     return [txt("h3", "", "Platz"), h("div", "pair", a, b)];
@@ -5997,7 +6146,7 @@ class TafelEditor extends HTMLElement {
           this._go("colors", { path, kind: "card" })
         ),
         this._row("mdi:format-text", "Name und Symbol", c.name || "Name des Geräts", () => this._go("name", { path })),
-        this._row("mdi:creation", "Aussehen", [c.style === "glass" ? "Glas" : "Farbig", { separator: "Trennzeile", gauge: "Rundanzeige" }[c.layout], c.slider && !c.layout && "mit Regler"].filter(Boolean).join(", "), () => this._go("look", { path })),
+        this._row("mdi:creation", "Aussehen", [c.style === "glass" ? "Glas" : "Farbig", { separator: "Trennzeile", gauge: "Rundanzeige", media: "Groß mit Bild" }[c.layout], c.slider && !c.layout && "mit Regler"].filter(Boolean).join(", "), () => this._go("look", { path })),
         this._row("mdi:window-maximize", "Pop-up", this._popupInfo(c.popup), () => this._go("popup", { path })),
         this._row("mdi:devices", "Gerät", c.entity ? entityName(this._hass, c.entity) : "Keins", () => this._go("change", { path })),
         c.layout !== "separator" &&
@@ -6038,7 +6187,7 @@ class TafelEditor extends HTMLElement {
         this._segment([[undefined, "Farbig"], ["glass", "Glas"]], c.style, put("style")),
         c.style === "glass" && txt("p", "hint", "Bei Glas färben sich Symbol und Regler, nicht die ganze Karte."),
         txt("h3", "", "Art"),
-        this._segment([[undefined, "Button"], ["separator", "Trennzeile"], ["gauge", "Rundanzeige"]], c.layout, put("layout")),
+        this._segment([[undefined, "Button"], ["separator", "Trennzeile"], ["gauge", "Rundanzeige"], ...(domainOf(c.entity) === "media_player" ? [["media", "Groß mit Bild"]] : [])], c.layout, put("layout")),
         ...this._sizePick("Größe der Karte", path, "size"),
         ...(list(c.sub_buttons).length ? this._sizePick("Größe der Sub-Buttons", path, "sub_button_size") : []),
         !c.layout && sliderOf(st) && check("Schieberegler, z. B. für Helligkeit", !!c.slider, (v) => put("slider")(v || undefined)),
@@ -6403,7 +6552,7 @@ class TafelEditor extends HTMLElement {
     const owner = this._get(path) || {};
     return {
       title: `Pop-up${owner.name ? `: ${owner.name}` : ""}`,
-      content: owner.popup ? [this._designer(path), ...this._popupRows(path)] : this._popupStart(path),
+      content: owner.popup ? [...this._columnRows(path), this._designer(path), ...this._popupRows(path)] : this._popupStart(path),
     };
   }
 
@@ -6427,10 +6576,168 @@ class TafelEditor extends HTMLElement {
       ),
       txt("h3", "", "Einstellungen"),
       this._row("mdi:pencil", "Kopfzeile", "Titel, Farbe und Messwerte", () => this._go("popuphead", { path })),
-      this._row("mdi:arrow-expand-all", "Größe und Position", position === "button" ? "Direkt am Button" : "In der Mitte", () => this._go("popupsize", { path })),
+      this._row("mdi:arrow-expand-all", "Größe und Position", popupColumns(p) > 1 ? "Richtet sich nach den Spalten" : position === "button" ? "Direkt am Button" : "In der Mitte", () => this._go("popupsize", { path })),
       this._otherPopups(path).length > 0 && this._row("mdi:content-copy", "Aus anderem Pop-up kopieren", "", () => this._go("copy", { path })),
       this._delete("Pop-up entfernen", () => this._set([...path, "popup"], undefined)),
     ];
+  }
+
+  /* --- Spalten im Pop-up --- */
+
+  _columnRows(path) {
+    const at = [...path, "popup"];
+    const p = this._get(at);
+    const n = popupColumns(p);
+    const cards = list(p.cards);
+    return [
+      txt("h3", "", "Spalten auf Computer und Tablet"),
+      this._segment([[1, "1"], [2, "2"], [3, "3"]], n, (v) => {
+        const now = list(this._get(at).cards);
+        // Beim ersten Mal, oder wenn sonst rechts nichts stünde, verteilt die Karte alles selbst.
+        const spread = v > 1 && now.length > 1 && !now.some((c) => ownColumn(c) === v);
+        this._set(at, { ...this._get(at), columns: v > 1 ? v : undefined, ...(spread ? { cards: spreadColumns(now, v) } : {}) });
+      }),
+      txt("p", "hint", n > 1 ? "Ziehe die Abschnitte dorthin, wo sie stehen sollen, oder tippe sie an. Auf dem Handy steht alles untereinander." : "Mit 3 Spalten nimmt das Pop-up drei Viertel des Bildschirms ein. Auf dem Handy steht immer alles untereinander."),
+      n > 1 && cards.length > 0 && this._columnPanel(at, n),
+    ];
+  }
+
+  _sectionName(cards, group) {
+    const c = cards[group[0]];
+    const kind = { [LIGHTS]: ["Lichterliste", "mdi:lightbulb-group"], [WINDOWS]: ["Fenster und Türen", "mdi:window-closed-variant"], [HEATING]: ["Heizung", "mdi:radiator"], [CALENDAR]: ["Kalender", "mdi:calendar"], [PERSON]: ["Person", "mdi:account"], [STACK]: ["Querstapel", "mdi:view-column"] }[c.type] || [];
+    const sub = list(c.sub_buttons)[0];
+    const st = this._hass.states[c.entity];
+    return { icon: c.icon || kind[1] || (sub && sub.icon) || (st && st.attributes.icon) || (isHeader(c) ? "mdi:minus" : "mdi:gesture-tap-button"), name: c.name || c.title || c.heading || (c.entity && entityName(this._hass, c.entity)) || kind[0] || (sub && (sub.name || entityName(this._hass, sub.entity))) || "Karte" };
+  }
+
+  /** Die Abschnitte nebeneinander, zum Umsortieren. */
+  _columnPanel(at, n) {
+    const cards = list(this._get(at).cards);
+    const layout = COLUMN_NAMES[n].map((_, i) => sectionsOf(cards, cards.map((_c, k) => k).filter((k) => columnOf(cards[k], n) === i + 1)));
+    const save = (next) => this._set([...at, "cards"], next.flatMap((groups, i) => groups.flat().map((k) => withColumn(cards[k], i + 1))));
+    const panel = h("div", "columns");
+    const mark = h("div", "mark");
+    const boxes = layout.map((groups, c) => {
+      const box = h("div", "column", txt("b", "", COLUMN_NAMES[n][c]));
+      groups.forEach((group) => {
+        const { icon, name } = this._sectionName(cards, group);
+        const row = h("button", "part", ico(icon), txt("span", "", name));
+        row.group = group;
+        row.addEventListener("click", () => this._go("section", { at, index: group[0] }));
+        this._dragPart(row, panel, mark, (column, before) => {
+          const next = layout.map((g) => g.filter((x) => x !== group));
+          const to = before ? next[column].indexOf(before) : next[column].length;
+          next[column].splice(to < 0 ? next[column].length : to, 0, group);
+          save(next);
+        });
+        box.append(row);
+      });
+      return box;
+    });
+    panel.style.setProperty("--n", n);
+    panel.append(...boxes);
+    return panel;
+  }
+
+  /** Ziehen über Spalten hinweg. Eine Linie zeigt, wo das Teil landet. */
+  _dragPart(row, panel, mark, drop) {
+    row.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      const start = [e.clientX, e.clientY];
+      let active = false;
+      let target;
+      const begin = () => {
+        active = true;
+        row.classList.add("drag");
+        row.setPointerCapture(e.pointerId);
+      };
+      // Mit der Maus sofort, mit dem Finger erst nach kurzem Halten, sonst ließe sich nicht scrollen.
+      const mouse = e.pointerType === "mouse";
+      const timer = mouse ? undefined : setTimeout(begin, 300);
+      const move = (ev) => {
+        const far = Math.hypot(ev.clientX - start[0], ev.clientY - start[1]) > 8;
+        if (!active) {
+          if (far && mouse) begin();
+          else if (far) clearTimeout(timer);
+          if (!active) return;
+        }
+        const boxes = [...panel.children];
+        const column = boxes.findIndex((b) => {
+          const r = b.getBoundingClientRect();
+          return ev.clientX >= r.left - 5 && ev.clientX <= r.right + 5;
+        });
+        if (column < 0) return;
+        const before = [...boxes[column].querySelectorAll(".part")].find((x) => {
+          const r = x.getBoundingClientRect();
+          return x !== row && ev.clientY < r.top + r.height / 2;
+        });
+        target = [column, before && before.group];
+        if (before) before.before(mark);
+        else boxes[column].append(mark);
+      };
+      const hold = (ev) => active && ev.preventDefault();
+      const end = (ev) => {
+        clearTimeout(timer);
+        row.removeEventListener("pointermove", move);
+        row.removeEventListener("pointerup", end);
+        row.removeEventListener("pointercancel", end);
+        row.removeEventListener("touchmove", hold);
+        mark.remove();
+        row.classList.remove("drag");
+        if (!active) return;
+        const stop = (x) => {
+          x.stopPropagation();
+          x.preventDefault();
+        };
+        window.addEventListener("click", stop, { capture: true, once: true });
+        setTimeout(() => {
+          window.removeEventListener("click", stop, { capture: true });
+          if (target && ev.type === "pointerup") drop(...target);
+        }, 50);
+      };
+      row.addEventListener("pointermove", move);
+      row.addEventListener("pointerup", end);
+      row.addEventListener("pointercancel", end);
+      row.addEventListener("touchmove", hold, { passive: false });
+    });
+    row.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+
+  /** Ein Abschnitt, angetippt: Spalte und Platz ohne Ziehen wählen. */
+  _page_section({ at, index }) {
+    const n = popupColumns(this._get(at));
+    const cards = list(this._get([...at, "cards"]));
+    const column = columnOf(cards[index], n);
+    const groups = sectionsOf(cards, cards.map((_, k) => k).filter((k) => columnOf(cards[k], n) === column));
+    const pos = groups.findIndex((g) => g[0] === index);
+    const group = groups[pos] || [index];
+    // Neue Reihenfolge schreiben und den Abschnitt danach wiederfinden.
+    const save = (order, move) => {
+      const next = order.map((k) => (move && group.includes(k) ? withColumn(cards[k], move) : cards[k]));
+      this._stack[this._stack.length - 1].index = order.indexOf(index);
+      this._set([...at, "cards"], next);
+    };
+    const others = cards.map((_, k) => k).filter((k) => !group.includes(k));
+    const step = (label, by) => {
+      const b = txt("button", "", label);
+      const other = groups[pos + by];
+      b.disabled = !other;
+      b.addEventListener("click", () => {
+        const to = by < 0 ? others.indexOf(other[0]) : others.indexOf(other[other.length - 1]) + 1;
+        save([...others.slice(0, to), ...group, ...others.slice(to)]);
+      });
+      return b;
+    };
+    return {
+      title: this._sectionName(cards, group).name,
+      content: [
+        txt("h3", "", "Spalte"),
+        this._segment(COLUMN_NAMES[n].map((name, i) => [i + 1, name]), column, (v) => v !== column && save([...others, ...group], v)),
+        txt("h3", "", "Platz in der Spalte"),
+        h("div", "pair", step("Weiter nach oben", -1), step("Weiter nach unten", 1)),
+        group.length > 1 && txt("p", "hint", `Gilt für die Überschrift und alles darunter, zusammen ${group.length} Teile.`),
+      ],
+    };
   }
 
   /** Das Pop-up so, wie es später aussieht. Jedes Teil lässt sich antippen und verschieben. */
@@ -6466,14 +6773,29 @@ class TafelEditor extends HTMLElement {
       note.style.gridColumn = "1 / -1";
       grid.append(note);
     }
-    const cells = this._fillGrid(grid, cardsPath, selected);
+    const n = popupColumns(p);
+    let cells;
+    if (n > 1) {
+      // Die Spalten stehen im Editor untereinander, dort ist es für drei zu schmal.
+      const cards = list(p.cards);
+      const only = selected === undefined ? undefined : columnOf(cards[selected], n);
+      cells = COLUMN_NAMES[n].flatMap((name, i) => {
+        if (only && only !== i + 1) return [];
+        const part = h("div", "grid");
+        box.append(txt("h4", "colname", name), part);
+        return this._fillGrid(part, cardsPath, selected, undefined, { column: i + 1, indexes: cards.map((_, k) => k).filter((k) => columnOf(cards[k], n) === i + 1) });
+      });
+      if (!grid.childElementCount) grid.remove();
+    } else cells = this._fillGrid(grid, cardsPath, selected);
     return h("div", "", box, selected === undefined && cells.length ? txt("p", "hint", "Antippen zum Ändern, gedrückt halten zum Verschieben.") : null);
   }
 
   /** Echte, aber nicht bedienbare Karten zum Antippen und Verschieben. n = Spalten eines Querstapels. */
-  _fillGrid(grid, cardsPath, selected, n) {
+  _fillGrid(grid, cardsPath, selected, n, part) {
     const span = (cfg) => (n ? "" : `span ${columnsOf(cfg)}`);
-    const cells = list(this._get(cardsPath)).map((cfg, i) => {
+    const indexes = part ? part.indexes : list(this._get(cardsPath)).map((_, i) => i);
+    const cells = indexes.map((i) => {
+      const cfg = this._get([...cardsPath, i]);
       const cell = h("div", `cell ${selected === i ? "sel" : ""}`);
       cell.style.gridColumn = span(cfg);
       cell.tabIndex = 0;
@@ -6488,12 +6810,18 @@ class TafelEditor extends HTMLElement {
     if (n) plus.style.gridColumn = "auto";
     else plus.append("Hinzufügen");
     plus.setAttribute("aria-label", "Hinzufügen");
-    plus.addEventListener("click", () => this._go("addpart", { path: cardsPath }));
+    plus.addEventListener("click", () => this._go("addpart", { path: cardsPath, ...(part ? { column: part.column } : {}) }));
     grid.append(...cells, ...(selected === undefined ? [plus] : []));
-    sortable(cells, this._reorder(cardsPath));
+    sortable(cells, (order) => {
+      const items = this._get(cardsPath);
+      const next = [...items];
+      order.forEach((from, to) => (next[indexes[to]] = items[indexes[from]]));
+      this._set(cardsPath, next);
+    });
 
     window.loadCardHelpers().then((helpers) => {
-      cells.forEach((cell, i) => {
+      cells.forEach((cell, at) => {
+        const i = indexes[at];
         const mount = () => {
           const cfg = this._get([...cardsPath, i]);
           if (!cfg) return;
@@ -6578,6 +6906,7 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Größe und Position",
       content: [
+        popupColumns(p) > 1 && txt("p", "note", "Mit mehreren Spalten öffnet sich das Pop-up immer groß in der Mitte. Das hier gilt nur bei einer Spalte."),
         txt("h3", "", "Wo soll es aufgehen?"),
         this._segment([["button", "Direkt am Button"], ["center", "In der Mitte"]], p.position || (isRoom ? "button" : "center"), (v) =>
           this._set([...at, "position"], v)
@@ -6589,12 +6918,13 @@ class TafelEditor extends HTMLElement {
     };
   }
 
-  _page_addpart({ path }) {
+  _page_addpart({ path, column }) {
     const hass = this._hass;
     const glass = this._get([...path.slice(0, -1), "style"]) === "glass";
     const inStack = path[path.length - 2] !== "popup";
     const append = (raw, page = "part") => {
-      const card = glass && isOwnCard(raw) ? glassy(raw) : raw;
+      const styled = glass && isOwnCard(raw) ? glassy(raw) : raw;
+      const card = column ? withColumn(styled, column) : styled;
       if (inStack) {
         // Zurück zum Stapel, damit gleich der nächste Button folgen kann.
         delete card.grid_options;
@@ -6681,11 +7011,14 @@ class TafelEditor extends HTMLElement {
     const listPath = path.slice(0, -1);
     const c = this._get(path);
     const inPopup = path[path.length - 3] === "popup";
+    const all = this._get(listPath);
+    const n = inPopup ? popupColumns(this._get(path.slice(0, -2))) : 1;
     return [
       ...(inPopup
         ? [txt("h3", "", "Breite im Pop-up"), this._segment([[3, "Viertel"], [6, "Halb"], [12, "Ganz"]], columnsOf(c), (v) => this._set(path, withWidth(c, v)))]
         : []),
-      ...this._move(listPath, index, this._get(listPath).length),
+      ...(n > 1 ? [txt("h3", "", "Spalte auf Computer und Tablet"), this._segment(COLUMN_NAMES[n].map((name, i) => [i + 1, name]), columnOf(c, n), (v) => this._set(path, withColumn(c, v)))] : []),
+      ...this._move(listPath, index, all.length, all.map((_, i) => i).filter((i) => columnOf(all[i], n) === columnOf(c, n))),
       this._delete(inPopup ? "Aus dem Pop-up entfernen" : "Aus dem Querstapel entfernen", () => {
         this._stack.pop();
         this._set(path, undefined);
@@ -6908,7 +7241,7 @@ class TafelEditor extends HTMLElement {
     return {
       title: r.name || "Raum",
       content: [
-        ...(r.popup ? [this._designer(path), ...this._popupRows(path)] : [tap && txt("p", "note", `Springt beim Antippen bisher zu ${tap}.`), ...this._popupStart(path)]),
+        ...(r.popup ? [...this._columnRows(path), this._designer(path), ...this._popupRows(path)] : [tap && txt("p", "note", `Springt beim Antippen bisher zu ${tap}.`), ...this._popupStart(path)]),
         txt("h3", "", "Button in der Leiste"),
         this._row("mdi:format-text", "Name und Symbol", r.name || "", () => this._go("name", { path })),
         this._row("mdi:palette", "Farben", r.color ? colorName(r.color) : "Wie die Leiste", () => this._go("colors", { path, kind: "room" })),

@@ -75,7 +75,7 @@ sub_buttons:
 | `hold_action` | Lange drücken. Standard: Details öffnen |
 
 | `style` | `glass`: durchscheinend, die Farbe steckt dann in Symbol und Regler. Ohne Angabe farbig |
-| `layout` | `separator` (Trennzeile, auf Wunsch mit Sub-Buttons) oder `gauge` (Rundanzeige, dazu `min` und `max`) |
+| `layout` | `separator` (Trennzeile, auf Wunsch mit Sub-Buttons), `gauge` (Rundanzeige, dazu `min` und `max`) oder `media` (großer Media Player mit Bild, Tasten und Lautstärke) |
 | `size`, `sub_button_size` | Größe der Karte und der Sub-Buttons: `small`, `medium`, `large` oder 50 bis 200 (Prozent) |
 | `slider` | `true`: Regler für Helligkeit, Rollo-Position, Lautstärke, Lüfter oder Zahlen |
 | `members` | Ist die `entity` eine Lichtgruppe aus Home Assistant, klappt ein Pfeil die einzelnen Lampen auf, jede mit eigenem Regler. `false`: ohne Pfeil, `true`: auch bei Buttons mit eigenem Pop-up |
@@ -163,6 +163,11 @@ popup:
 | `style` | `glass`: durchscheinendes Fenster. Im Editor ist das die Vorgabe |
 | `sub_buttons` | Kleine Felder in der Kopfzeile, z. B. Temperatur mit `show_state: true` |
 | `width` | Breite in Pixeln (Standard 560, farbig am Button 460) |
+| `columns` | `2` oder `3` Spalten auf Computer und Tablet. Bei 3 nimmt das Fenster drei Viertel des Bildschirms ein. Ein hochkantes Tablet zeigt höchstens 2, auf dem Handy steht alles untereinander |
+
+![Raum mit drei Spalten](bilder/spalten.png)
+
+In welcher Spalte eine Karte steht, sagt `view_layout: { column: 2 }`. Im Editor ziehst du die Abschnitte einfach dorthin.
 
 Antippen öffnet das Fenster. Hat der Button schon eine `tap_action`, öffnet es sich bei langem Drücken. Zum Schließen: X, daneben tippen, Zurück-Taste oder Esc.
 
