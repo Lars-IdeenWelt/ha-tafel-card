@@ -175,6 +175,10 @@ Antippen öffnet das Fenster. Hat der Button schon eine `tap_action`, öffnet es
 
 Alle Lichter mit Regler, die eingeschalteten oben. Neue Lichter kommen von selbst dazu.
 
+![Lichter ausblenden](bilder/ausblenden.png)
+
+Über **Ausblenden** oben in der Liste wählst du direkt, welche Lichter fehlen sollen. Das gilt dann auf allen Geräten. Den Knopf sehen nur Administratoren, und nur bei Dashboards, die sich in der Oberfläche bearbeiten lassen. Steht dieselbe Liste mehrfach im Dashboard, ändern sich alle gleich eingestellten.
+
 | Option | Bedeutung |
 |---|---|
 | `exclude` | Lichter, die fehlen sollen. Sie zählen auch nicht mit |

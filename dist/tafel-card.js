@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.13.0";
+const VERSION = "0.13.1";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -1598,6 +1598,40 @@ class TafelCard extends TafelBase {
 
 /* ---------- Lichter- und Fensterliste ---------- */
 
+/** Das offene Dashboard, wenn man es bearbeiten darf. Darüber speichert auch Home Assistant selbst. */
+function openDashboard(hass) {
+  if (!hass || !hass.user || !hass.user.is_admin) return undefined;
+  let el = document.querySelector("home-assistant");
+  for (const tag of ["home-assistant-main", "ha-panel-lovelace", "hui-root"]) el = el && el.shadowRoot && el.shadowRoot.querySelector(tag);
+  const lovelace = el && el.lovelace;
+  return lovelace && lovelace.mode === "storage" && lovelace.saveConfig ? lovelace : undefined;
+}
+
+/** Ersetzt jede Karte, die genau so eingestellt ist wie old. Der Rest bleibt unberührt. */
+function swapCard(node, old, next, found) {
+  if (Array.isArray(node)) return node.map((x) => swapCard(x, old, next, found));
+  if (!node || typeof node !== "object") return node;
+  if (node.type === old.type && JSON.stringify(node) === JSON.stringify(old)) {
+    found.count++;
+    return next;
+  }
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, swapCard(v, old, next, found)]));
+}
+
+const HIDE_STYLE = `
+  [hidden] { display: none !important; }
+  .first { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } .first > tafel-card { flex: 1 1 260px; min-width: 0; } .first > .pill { margin-left: auto; }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  button:focus-visible { outline: 3px solid ${BLUE}; outline-offset: 2px; }
+  .pill { flex: none; display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 14px; font-weight: 500; background: color-mix(in srgb, currentColor 12%, transparent); --mdc-icon-size: 20px; }
+  .pill.ok { background: ${BLUE}; color: #fff; } .pill:disabled { opacity: .5; }
+  .bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 22px; background: var(--card-background-color, #fff); color: var(--primary-text-color); box-shadow: 0 2px 10px #0003; }
+  .bar span { flex: 1 1 130px; min-width: 0; font-size: 15px; line-height: 1.25; }
+  .lamp { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; padding: 6px 16px; border-radius: 20px; text-align: left; font-size: 16px; background: color-mix(in srgb, var(--card-background-color, #fff) 55%, transparent); border: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+  .lamp span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .lamp small { display: block; font-size: 13px; } .lamp ha-icon { flex: none; }
+  .lamp.gone { border-style: dashed; background: none; } .lamp.gone span, .lamp.gone ha-icon { opacity: .65; }
+`;
+
 /** Gemeinsame Basis: alles Aktive oben. Die Liste sortiert sich selbst um. */
 class TafelListe extends HTMLElement {
   static getStubConfig() {
@@ -1614,6 +1648,7 @@ class TafelListe extends HTMLElement {
     this._config = config || {};
     this._cards.clear();
     this._key = undefined;
+    this._hiding = false;
     if (this._hass) this.hass = this._hass;
   }
 
@@ -1638,7 +1673,7 @@ class TafelListe extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    if (!this._config) return;
+    if (!this._config || this._hiding) return;
     const c = this._config;
     const all = membersOf(hass, this._kind, c).filter((id) => !OFFLINE.includes(hass.states[id].state));
     const pick = (active) =>
@@ -1659,9 +1694,96 @@ class TafelListe extends HTMLElement {
       const [top, bottom] = this._heads(on.length, all.length);
       const style = document.createElement("style");
       style.textContent = `:host { display: grid; gap: ${c.size === "small" ? 7 : 10}px; grid-template-columns: repeat(${Number(c.columns) === 2 ? 2 : 1}, minmax(0, 1fr)); } .wide { grid-column: 1 / -1; }`;
-      this.shadowRoot.replaceChildren(style, head(top), ...on.map((id) => this._card(id)), ...(off.length ? [head(bottom), ...off.map((id) => this._card(id))] : []));
+      style.textContent += HIDE_STYLE;
+      const first = h("div", "wide first", head(top));
+      this._first = first;
+      this._offered = false;
+      this._tries = 0;
+      this.shadowRoot.replaceChildren(style, first, ...on.map((id) => this._card(id)), ...(off.length ? [head(bottom), ...off.map((id) => this._card(id))] : []));
     }
     [...on, ...off].forEach((id) => (this._card(id).hass = hass));
+    if (this._canHide) this._offerHiding();
+  }
+
+  /** Knopf zum Ausblenden. Beim Laden der Seite ist das Dashboard manchmal erst etwas später da. */
+  _offerHiding() {
+    if (this._offered || this._tries > 5) return;
+    this._tries++;
+    if (!this._savePlan(this._config)) return;
+    this._offered = true;
+    const b = h("button", "pill", ico("mdi:eye-off-outline"), txt("span", "", "Ausblenden"));
+    b.addEventListener("click", () => this._startHiding());
+    this._first.append(b);
+  }
+
+  /** Neue Fassung des Dashboards mit dieser Liste als next, oder undefined, wenn sie dort nicht zu finden ist. */
+  _savePlan(next) {
+    const lovelace = openDashboard(this._hass);
+    if (!lovelace) return undefined;
+    const found = { count: 0 };
+    const config = swapCard(lovelace.rawConfig || lovelace.config, this._config, next, found);
+    return found.count ? { lovelace, config } : undefined;
+  }
+
+  _startHiding() {
+    this._hiding = true;
+    const hass = this._hass;
+    const c = this._config;
+    const gone = new Set(list(c.exclude));
+    const text = txt("span", "", "");
+    const say = () => setText(text, "Tippe auf Lichter, die weg sollen.");
+    say();
+    const cancel = txt("button", "pill", "Abbrechen");
+    const ok = txt("button", "pill ok", "Speichern");
+    const leave = () => {
+      this._hiding = false;
+      this._key = undefined;
+      this.hass = this._hass;
+    };
+    cancel.addEventListener("click", leave);
+    ok.addEventListener("click", async () => {
+      const { exclude, ...rest } = c;
+      const next = gone.size ? { ...c, exclude: [...gone] } : rest;
+      if (JSON.stringify([...gone].sort()) === JSON.stringify([...list(exclude)].sort())) return leave();
+      ok.disabled = cancel.disabled = true;
+      setText(text, "Wird gespeichert …");
+      try {
+        const plan = this._savePlan(next);
+        if (!plan) throw new Error("Liste im Dashboard nicht gefunden");
+        await plan.lovelace.saveConfig(plan.config);
+        this._hiding = false;
+        this.setConfig(next);
+      } catch (err) {
+        console.error("tafel-card:", err);
+        setText(text, "Speichern hat nicht geklappt. Lade die Seite neu und versuch es noch einmal.");
+        ok.disabled = cancel.disabled = false;
+      }
+    });
+    const rows = membersOf(hass, this._kind, { area: c.area, include: c.include })
+      .sort((a, b) => entityName(hass, a).localeCompare(entityName(hass, b)))
+      .map((id) => {
+        const note = txt("small", "", "Ausgeblendet");
+        const label = txt("span", "", entityName(hass, id));
+        label.append(note);
+        const eye = ico("mdi:eye");
+        const row = h("button", "lamp wide", label, eye);
+        const draw = () => {
+          const out = gone.has(id);
+          row.classList.toggle("gone", out);
+          row.setAttribute("aria-pressed", String(!out));
+          note.hidden = !out;
+          setIcon(eye, out ? "mdi:eye-off" : "mdi:eye");
+        };
+        row.addEventListener("click", () => {
+          if (!gone.delete(id)) gone.add(id);
+          say();
+          draw();
+        });
+        draw();
+        return row;
+      });
+    const style = this.shadowRoot.querySelector("style");
+    this.shadowRoot.replaceChildren(style, h("div", "wide bar", text, cancel, ok), ...rows);
   }
 }
 
@@ -1672,6 +1794,10 @@ class TafelLichter extends TafelListe {
 
   get _kind() {
     return "lights";
+  }
+
+  get _canHide() {
+    return true;
   }
 
   _heads(on) {
