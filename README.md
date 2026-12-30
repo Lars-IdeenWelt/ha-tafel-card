@@ -264,6 +264,30 @@ items:
     hours: 24
 ```
 
+## Kalender: `custom:tafel-kalender`
+
+Ein Button, der leuchtet, wenn heute noch etwas ansteht. Antippen öffnet den Kalender, auf Computer und Tablet über drei Viertel des Bildschirms. Tag antippen, „Arzt“, „Augenarzt“, Person auswählen, speichern.
+
+Die Karte zeigt alle Kalender aus Home Assistant. Lege für jede Person einen *Lokalen Kalender* an, das geht direkt im Editor. Dort kannst du auch ICS-Links hinzufügen, z. B. für Müll oder Ferien. Diese Kalender sind nur zum Lesen, und Home Assistant lädt sie einmal am Tag neu. Bei Google-Kalendern kannst du eintragen und löschen, aber nicht ändern.
+
+```yaml
+type: custom:tafel-kalender
+exclude: [calendar.feiertage]
+colors:
+  calendar.lisa: "#6a1b9a"
+```
+
+| Option | Bedeutung |
+|---|---|
+| `view` | Ohne Angabe ein Button. `month` oder `list` zeigt den Kalender direkt |
+| `exclude`, `colors` | Kalender ausblenden, Farbe je Kalender |
+| `today_color`, `color` | Farbe des Buttons, wenn heute etwas ansteht (Standard Orange), und sonst |
+| `start` | `list`: Das Fenster öffnet mit der Liste statt mit dem Monat |
+| `popup_size` | `normal`: kleineres Fenster |
+| `days` | Wie viele Tage die Liste zeigt, Standard 14 |
+| `quick` | Schnellauswahl beim Eintragen: Liste mit `name`, `icon`, `items` (zweite Auswahl), `all_day` und `repeat` |
+| `name`, `icon`, `size`, `style` | Wie bei der Karte, `style: solid` ist farbig |
+
 ## Personen, Tiere, Gegenstände: `custom:tafel-person`
 
 ![Personen](bilder/personen.png)

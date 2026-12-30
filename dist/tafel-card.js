@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.11.0";
+const VERSION = "0.12.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -75,6 +75,7 @@ const WINDOWS = "custom:tafel-fenster";
 const HEATING = "custom:tafel-heizung";
 const PERSON = "custom:tafel-person";
 const NOTICES = "custom:tafel-meldungen";
+const CALENDAR = "custom:tafel-kalender";
 const ORANGE = "#e65100";
 const GREEN = "#2e7d32";
 /** Was sich zählen lässt. text steht unter dem Namen, say liest ein Vorleseprogramm vor. */
@@ -541,6 +542,8 @@ const POPUP_STYLE = `
   .extra { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: 0 1 auto; }
   .extra:empty { display: none; }
   .extra .btn { height: 38px; padding: 0 9px; gap: 4px; font-size: 14px; } .extra .btn ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; display: block; }
+  :host(.big) .win { height: 75vh; } :host(.big) .body { flex: 1; align-content: start; }
+  .body > tafel-kalender, .body > tafel-termin { grid-column: 1 / -1 !important; }
   .body > tafel-standort { grid-column: 1 / -1 !important; }
   @media (max-width: 500px) { .head { flex-wrap: wrap; } .extra { order: 1; flex: 1 1 100%; justify-content: flex-start; } }
   :host([glass]) .back { background: rgba(0, 0, 0, .25); }
@@ -700,7 +703,10 @@ class TafelPopup extends HTMLElement {
     // Auf dem Handy oder bei zu wenig Platz immer in die Mitte.
     const anchored = wanted === "button" && vw >= 600 && space >= 240 && rect.width > 0;
     this.classList.toggle("anchored", anchored);
-    const width = Math.min(Number(config.width) || (anchored && config.style !== "glass" ? 460 : 560), vw - 16);
+    // Drei Viertel des Bildschirms, auf dem Handy die volle Breite.
+    const big = !!config.big && vw >= 600;
+    this.classList.toggle("big", big);
+    const width = big ? Math.round(vw * 0.75) : Math.min(Number(config.width) || (anchored && config.style !== "glass" ? 460 : 560), vw - 16);
     if (!anchored) {
       s.width = s.left = s.top = s.bottom = s.maxHeight = "";
       s.maxWidth = `${width}px`;
@@ -3279,11 +3285,729 @@ class TafelQuerstapel extends HTMLElement {
 
 const stackColumns = (c) => Math.min(6, Math.max(1, Number(c.columns) || 3));
 /** Die Größe des Stapels gilt für alle Buttons ohne eigene Größe. */
-const stackConfig = (stack, c) => (stack.size && !c.size && ["custom:tafel-card", PERSON].includes(c.type) ? { ...c, size: stack.size } : c);
+const stackConfig = (stack, c) => (stack.size && !c.size && ["custom:tafel-card", PERSON, CALENDAR].includes(c.type) ? { ...c, size: stack.size } : c);
 function stackCard(card, n, preview) {
   card.setAttribute("fill", "");
   card.toggleAttribute("compact", n > 2);
   if (preview) card.preview = true;
+}
+
+/* ---------- Kalender ---------- */
+
+const CALENDAR_COLORS = [BLUE, "#6a1b9a", GREEN, "#00796b", RED, "#455a64"];
+/** Schnellauswahl beim Eintragen. items = zweite Auswahl, z. B. welcher Arzt. */
+const QUICK = [
+  { name: "Arzt", icon: "mdi:stethoscope", items: ["Hausarzt", "Zahnarzt", "Augenarzt", "Hautarzt", "Tierarzt", "Krankenhaus"] },
+  { name: "Friseur", icon: "mdi:content-cut" },
+  { name: "Geburtstag", icon: "mdi:cake-variant", all_day: true, repeat: "FREQ=YEARLY" },
+  { name: "Einkaufen", icon: "mdi:cart" },
+  { name: "Besuch", icon: "mdi:account-group" },
+  { name: "Werkstatt", icon: "mdi:car-wrench" },
+  { name: "Urlaub", icon: "mdi:beach", all_day: true },
+];
+const REPEATS = [["", "Nie"], ["FREQ=DAILY", "Jeden Tag"], ["FREQ=WEEKLY", "Jede Woche"], ["FREQ=WEEKLY;INTERVAL=2", "Alle 2 Wochen"], ["FREQ=MONTHLY", "Jeden Monat"], ["FREQ=YEARLY", "Jedes Jahr"]];
+const CAN = { create: 1, remove: 2, update: 4 };
+/** Meldet allen Kalenderkarten, dass gerade etwas eingetragen oder gelöscht wurde. */
+const calendarBus = new EventTarget();
+
+const calendarsOf = (hass, c = {}) =>
+  Object.keys(hass.states).filter((id) => id.startsWith("calendar.") && !((hass.entities || {})[id] || {}).hidden && !list(c.exclude).includes(id)).sort();
+const calendarColor = (hass, c, id) => (c.colors || {})[id] || CALENDAR_COLORS[Math.max(0, calendarsOf(hass).indexOf(id)) % CALENDAR_COLORS.length];
+const calendarCan = (hass, id, what) => !!(((hass.states[id] || { attributes: {} }).attributes.supported_features || 0) & CAN[what]);
+
+const dayStart = (d, add = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + add);
+const two = (n) => String(n).padStart(2, "0");
+const dayKey = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+const clockKey = (d) => `${two(d.getHours())}:${two(d.getMinutes())}`;
+const fromDay = (s) => {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+};
+const langOf = (hass) => (hass.locale && hass.locale.language) || "de";
+const formatDate = (hass, d, opt) => new Intl.DateTimeFormat(langOf(hass), opt).format(d);
+const hourText = (hass, d) => formatDate(hass, d, { hour: "2-digit", minute: "2-digit" });
+function dayName(hass, d, short) {
+  const n = Math.round((dayStart(d) - dayStart(new Date())) / DAY);
+  if (n === 0 || n === 1) return short ? ["heute", "morgen"][n] : ["Heute", "Morgen"][n];
+  return formatDate(hass, d, short ? { weekday: "short", day: "numeric", month: "short" } : { weekday: "long", day: "numeric", month: "long" });
+}
+
+function readEvent(cal, x) {
+  const allDay = !!x.start.date;
+  const at = (v) => (allDay ? fromDay(v.date) : new Date(v.dateTime));
+  return { cal, allDay, start: at(x.start), end: at(x.end), title: x.summary || "Ohne Namen", desc: x.description || "", loc: x.location || "", uid: x.uid, rid: x.recurrence_id || "", rrule: x.rrule || "" };
+}
+
+/** Termine aller Kalender, sortiert. Ein nicht erreichbarer Kalender hält die anderen nicht auf. */
+async function loadEvents(hass, ids, from, to) {
+  const failed = [];
+  const query = `start=${encodeURIComponent(from.toISOString())}&end=${encodeURIComponent(to.toISOString())}`;
+  const parts = await Promise.all(
+    ids.map((id) =>
+      hass.callApi("GET", `calendars/${id}?${query}`).then(
+        (found) => found.map((x) => readEvent(id, x)),
+        () => (failed.push(id), [])
+      )
+    )
+  );
+  return { failed, events: parts.flat().sort((a, b) => a.start - b.start || b.allDay - a.allDay || a.title.localeCompare(b.title)) };
+}
+const onDay = (events, d) => events.filter((e) => e.start < dayStart(d, 1) && (e.end > dayStart(d) || +e.start === +dayStart(d)));
+
+function timeText(hass, e, d) {
+  const last = new Date(e.end - 1);
+  if (e.allDay) return dayKey(e.start) === dayKey(last) ? "Ganztägig" : `Bis ${dayName(hass, last, true)}`;
+  const begins = e.start >= dayStart(d);
+  const ends = e.end <= dayStart(d, 1);
+  if (begins && ends) return +e.start === +e.end ? hourText(hass, e.start) : `${hourText(hass, e.start)} bis ${hourText(hass, e.end)}`;
+  return begins ? `Ab ${hourText(hass, e.start)}` : ends ? `Bis ${hourText(hass, e.end)}` : "Ganztägig";
+}
+
+const CALENDAR_STYLE = `
+  .card { position: relative; } .card.today { box-shadow: 0 0 calc(16px * var(--s, 1)) color-mix(in srgb, var(--bg) 65%, transparent) !important; border-color: transparent !important; }
+  .face2 { position: relative; flex: none; display: grid; } .face2 > ha-icon { --mdc-icon-size: calc(30px * var(--s, 1)); }
+  :host([glass]) .face2 > ha-icon { --mdc-icon-size: calc(26px * var(--s, 1)); width: calc(46px * var(--s, 1)); height: calc(46px * var(--s, 1)); border-radius: 50%; display: grid; place-items: center; background: var(--chip, color-mix(in srgb, currentColor 14%, transparent)); color: var(--chip-text, inherit); }
+  :host([glass]) .card.today .face2 > ha-icon { background: color-mix(in srgb, currentColor 18%, transparent); color: inherit; }
+  .n { position: absolute; top: -6px; right: -8px; min-width: 23px; height: 23px; padding: 0 5px; border-radius: 12px; display: grid; place-items: center; font-size: 14px; font-weight: 700; line-height: 1; background: #fff; color: #15181c; }
+  .cal { container-type: inline-size; color: var(--primary-text-color, #15181c); font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+  .cal.framed { padding: 14px; border-radius: 24px; background: var(--card-background-color, #fff); border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 20%, transparent); }
+  .bar2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .bar2 h3 { flex: 1; margin: 0; font-size: 20px; font-weight: 700; text-align: center; white-space: nowrap; } .bar2 .gap { flex: 1; }
+  .nav { display: flex; align-items: center; gap: 4px; flex: 1 1 250px; } .round { width: 44px; height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, currentColor 10%, transparent); }
+  .seg2 { display: flex; padding: 3px; border-radius: 16px; background: color-mix(in srgb, currentColor 10%, transparent); } .seg2 button { min-height: 40px; padding: 0 15px; border-radius: 13px; font-size: 15px; }
+  .seg2 .on { background: ${BLUE}; color: #fff; font-weight: 500; }
+  .month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; } .month > span { text-align: center; font-size: 13px; padding-bottom: 2px; color: var(--secondary-text-color, #555); }
+  .day { min-height: 48px; padding: 4px 2px; border-radius: 13px; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; font-size: 16px; overflow: hidden; }
+  .day.out { opacity: .45; } .day.now .no { background: ${BLUE}; color: #fff; font-weight: 700; } .day.sel { background: color-mix(in srgb, ${BLUE} 20%, transparent); }
+  .no { min-width: 26px; height: 26px; border-radius: 13px; display: grid; place-items: center; } .dots { display: flex; gap: 3px; height: 7px; } .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+  .names { display: none; }
+  .side { margin-top: 12px; } .side h4, .list h4 { margin: 14px 4px 7px; font-size: 16px; font-weight: 700; } .side h4:first-child, .list h4:first-child { margin-top: 4px; }
+  .ev { width: 100%; display: flex; align-items: center; gap: 11px; text-align: left; min-height: 54px; padding: 8px 12px; border-radius: 16px; margin-bottom: 6px; background: color-mix(in srgb, var(--card-background-color, #fff) 55%, color-mix(in srgb, currentColor 9%, transparent)); }
+  .ev > i { flex: none; width: 6px; align-self: stretch; border-radius: 3px; background: var(--c); } .ev > span { flex: 1; min-width: 0; } .ev b { display: block; font-size: 16px; font-weight: 500; overflow-wrap: anywhere; } .ev small { font-size: 14px; color: var(--secondary-text-color, #555); }
+  .ev.past b { font-weight: 400; color: var(--secondary-text-color, #555); } .ev > ha-icon { flex: none; --mdc-icon-size: 18px; color: var(--secondary-text-color, #555); }
+  .none { margin: 4px; font-size: 15px; color: var(--secondary-text-color, #555); }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; } .chip { display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 15px; --mdc-icon-size: 20px;
+    background: color-mix(in srgb, var(--card-background-color, #fff) 55%, color-mix(in srgb, currentColor 9%, transparent)); border: 2px solid transparent; } .chip i { width: 13px; height: 13px; border-radius: 50%; background: var(--c); }
+  .chip.on { border-color: ${BLUE}; background: color-mix(in srgb, ${BLUE} 20%, transparent); font-weight: 500; }
+  .add { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; padding: 0 18px; border-radius: 22px; font-size: 16px; font-weight: 500; background: ${BLUE}; color: #fff; }
+  @container (min-width: 660px) {
+    .split { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 18px; align-items: start; } .side { margin-top: 0; }
+    .day { min-height: var(--cell, 84px); align-items: stretch; padding: 4px 5px; border: 1px solid color-mix(in srgb, currentColor 12%, transparent); } .day .no { align-self: flex-start; } .dots { display: none; }
+    .names { display: grid; gap: 2px; } .names em { font-style: normal; font-size: 13px; line-height: 18px; padding: 0 6px; border-radius: 6px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--c); color: var(--t); } .names small { font-size: 12px; text-align: left; padding-left: 4px; }
+  }
+`;
+
+/** view: ohne Angabe ein Button mit Pop-up, sonst list oder month. */
+class TafelKalender extends TafelBase {
+  static getConfigElement() {
+    return document.createElement("tafel-kalender-editor");
+  }
+
+  static getStubConfig() {
+    return {};
+  }
+
+  setConfig(config) {
+    const before = this._config || {};
+    this._config = config || {};
+    this._entities = this._entities || new Set();
+    this._areas = [];
+    const c = this._config;
+    this._button = !["list", "month"].includes(c.view);
+    if (!this._view || before.view !== c.view) this._view = c.view;
+    this._day = this._day || dayStart(new Date());
+    this._month = this._month || new Date(this._day.getFullYear(), this._day.getMonth(), 1);
+    this.toggleAttribute("glass", this._button && c.style !== "solid");
+    this.style.setProperty("--s", sizeOf(c.size));
+    const style = document.createElement("style");
+    style.textContent = STYLE + CALENDAR_STYLE;
+    if (this._button) {
+      this._icon = document.createElement("ha-icon");
+      this._name = h("span", "name");
+      this._sub = h("span", "sub");
+      this._count = h("span", "n");
+      this._main = h("button", "main press", h("span", "face2", this._icon, this._count), h("span", "text", this._name, this._sub));
+      bindPress(this._main, () => this._open(), () => this._open());
+      this._card = h("div", "card", h("div", "top", this._main));
+    } else this._card = h("div", `cal ${c.bare ? "" : "framed"}`);
+    this.shadowRoot.replaceChildren(style, this._card);
+    this._drawn = "";
+    this._range = "";
+    if (this._hass) this._update();
+  }
+
+  set hass(hass) {
+    const fresh = this._hass && this._hass.entities !== hass.entities;
+    super.hass = hass;
+    if (fresh && this._config) this._update();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    this._onBus = () => this._load();
+    calendarBus.addEventListener("change", this._onBus);
+    // Termine, die jemand anderes einträgt, meldet Home Assistant nicht von selbst.
+    this._clock = setInterval(() => this._config && this._hass && document.visibilityState === "visible" && this._load(), MINUTE);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    calendarBus.removeEventListener("change", this._onBus);
+    clearInterval(this._clock);
+  }
+
+  getCardSize() {
+    return this._button ? 1 : 6;
+  }
+
+  getGridOptions() {
+    return { columns: this._button ? 6 : 12, min_columns: 3 };
+  }
+
+  _update() {
+    this._entities = new Set(calendarsOf(this._hass, this._config));
+    this._draw();
+    this._load();
+  }
+
+  /** Erster Tag im Raster: der Montag (oder Sonntag) vor dem Monatsersten. */
+  _grid() {
+    const first = this._hass.locale && this._hass.locale.first_weekday === "sunday" ? 0 : 1;
+    const from = dayStart(this._month, -((this._month.getDay() - first + 7) % 7));
+    const days = new Date(this._month.getFullYear(), this._month.getMonth() + 1, 0).getDate();
+    const weeks = Math.ceil((Math.round((this._month - from) / DAY) + days) / 7);
+    return { from, weeks };
+  }
+
+  _span() {
+    const today = dayStart(new Date());
+    if (this._button) return [today, dayStart(today, 31)];
+    if (this._view === "list") return [today, dayStart(today, Number(this._config.days) || 14)];
+    const { from, weeks } = this._grid();
+    return [from, dayStart(from, weeks * 7)];
+  }
+
+  async _load() {
+    const [from, to] = this._span();
+    const ids = [...this._entities];
+    const range = JSON.stringify([ids, from, to]);
+    const run = (this._run = (this._run || 0) + 1);
+    const found = await loadEvents(this._hass, ids, from, to);
+    if (run !== this._run) return;
+    this._events = found.events;
+    this._failed = found.failed;
+    this._range = range;
+    this._draw();
+  }
+
+  _draw() {
+    if (this._button) return this._drawButton();
+    // Nur neu zeichnen, wenn sich etwas geändert hat, sonst springt die Liste beim Scrollen.
+    const c = this._config;
+    const key = JSON.stringify([this._events, this._failed, this._view, this._day, this._month, dayKey(new Date()), [...this._entities].map((id) => [id, entityName(this._hass, id), this._hass.states[id].attributes.supported_features]), c.colors, c.quick, c.days]);
+    if (key === this._drawn) return;
+    this._drawn = key;
+    const parts = this._view === "list" ? this._drawList() : this._drawMonth();
+    const failed = list(this._failed).map((id) => entityName(this._hass, id));
+    this._card.replaceChildren(...parts, ...(failed.length ? [txt("p", "none", `Gerade nicht erreichbar: ${failed.join(", ")}`)] : []));
+  }
+
+  _drawButton() {
+    const hass = this._hass;
+    const c = this._config;
+    const now = new Date();
+    const open = list(this._events).filter((e) => e.end > now || (+e.end === +e.start && e.end >= now));
+    const today = onDay(open, now);
+    // Ein Termin mit Uhrzeit ist wichtiger als „ganztägig“.
+    const next = today.find((e) => !e.allDay) || open[0];
+    let sub = this._events ? "Nichts eingetragen" : "";
+    if (!this._entities.size) sub = "Noch kein Kalender";
+    else if (next) {
+      const day = next.start < dayStart(now, 1) ? "heute" : dayName(hass, next.start, true);
+      sub = `${next.title}, ${!next.allDay && next.start <= now ? `bis ${dayKey(next.end) === dayKey(now) ? "" : `${dayName(hass, next.end, true)} `}${hourText(hass, next.end)}` : `${day}${next.allDay ? "" : ` ${hourText(hass, next.start)}`}`}`;
+    } else if (list(this._failed).length) sub = "Gerade nicht erreichbar";
+    const color = today.length ? c.today_color || ORANGE : c.color || (this.hasAttribute("glass") ? undefined : BLUE);
+    this._color = color || BLUE;
+    const fill = today.length || !this.hasAttribute("glass");
+    const s = this._card.style;
+    s.setProperty("--bg", cssColor(this._color));
+    s.backgroundColor = fill ? cssColor(color) : "";
+    s.color = fill ? textOn(color, this) : "var(--primary-text-color, #15181c)";
+    s.setProperty("--chip", !fill && c.color ? cssColor(c.color) : "");
+    s.setProperty("--chip-text", !fill && c.color ? textOn(c.color, this) : "");
+    this._card.classList.toggle("today", today.length > 0);
+    setIcon(this._icon, c.icon || (today.length ? "mdi:calendar-alert" : "mdi:calendar"));
+    setText(this._name, c.name || "Kalender");
+    setText(this._sub, sub);
+    setText(this._count, today.length ? String(today.length) : "");
+    this._main.setAttribute("aria-label", `${c.name || "Kalender"}, ${today.length ? `${today.length} heute, ` : ""}${sub}`);
+  }
+
+  _open() {
+    if (this.preview) return;
+    const { exclude, colors, quick, days, start, name, icon, popup_size } = this._config;
+    this._popup = TafelPopup.open(this, {
+      config: { style: "glass", big: popup_size !== "normal", cards: [{ type: CALENDAR, view: start === "list" ? "list" : "month", bare: true, exclude, colors, quick, days }] },
+      source: this._card,
+      title: name || "Kalender",
+      icon: icon || "mdi:calendar",
+      color: () => this._color,
+    });
+  }
+
+  _go(change) {
+    Object.assign(this, change);
+    this._draw();
+    const [from, to] = this._span();
+    if (JSON.stringify([[...this._entities], from, to]) !== this._range) this._load();
+  }
+
+  _switch() {
+    return h("div", "seg2", ...[["month", "Monat"], ["list", "Liste"]].map(([view, label]) => {
+      const b = txt("button", `press ${this._view === view ? "on" : ""}`, label);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(this._view === view));
+      b.addEventListener("click", () => this._go({ _view: view }));
+      return b;
+    }));
+  }
+
+  _writable() {
+    return [...this._entities].some((id) => calendarCan(this._hass, id, "create"));
+  }
+
+  _addButton(day) {
+    if (!this._writable()) return null;
+    const b = h("button", "add press", ico("mdi:plus"), "Termin");
+    b.addEventListener("click", () => this._form(b, { day }));
+    return b;
+  }
+
+  _row(e, day) {
+    const el = h("button", "ev press", h("i"), h("span", "", txt("b", "", e.title), txt("small", "", [timeText(this._hass, e, day), this._entities.size > 1 && entityName(this._hass, e.cal), e.loc].filter(Boolean).join(", "))));
+    if (!calendarCan(this._hass, e.cal, "update") && !calendarCan(this._hass, e.cal, "remove")) el.append(ico("mdi:lock-outline"));
+    el.style.setProperty("--c", cssColor(calendarColor(this._hass, this._config, e.cal)));
+    el.classList.toggle("past", e.end < new Date());
+    el.addEventListener("click", () => this._form(el, { event: e }));
+    return el;
+  }
+
+  _drawList() {
+    const today = dayStart(new Date());
+    const days = Number(this._config.days) || 14;
+    const box = h("div", "list");
+    for (let i = 0; i < days; i++) {
+      const d = dayStart(today, i);
+      const found = onDay(list(this._events), d);
+      if (found.length) box.append(txt("h4", "", dayName(this._hass, d)), ...found.map((e) => this._row(e, d)));
+    }
+    if (!box.childElementCount && this._events) box.append(txt("p", "none", this._entities.size ? `In den nächsten ${days} Tagen ist nichts eingetragen.` : "Es gibt noch keinen Kalender. Du kannst ihn beim Bearbeiten der Karte anlegen."));
+    return [h("div", "bar2", this._switch(), h("span", "gap"), this._addButton(today)), box];
+  }
+
+  _drawMonth() {
+    const hass = this._hass;
+    const { from, weeks } = this._grid();
+    const events = list(this._events);
+    const step = (icon, by, label) => {
+      const b = h("button", "round press", ico(icon));
+      b.setAttribute("aria-label", label);
+      b.addEventListener("click", () => {
+        const month = new Date(this._month.getFullYear(), this._month.getMonth() + by, 1);
+        const now = new Date();
+        this._go({ _month: month, _day: month.getMonth() === now.getMonth() && month.getFullYear() === now.getFullYear() ? dayStart(now) : month });
+      });
+      return b;
+    };
+    // Im großen Fenster füllen die Wochen die Höhe.
+    const cell = Math.max(74, Math.floor((window.innerHeight * 0.75 - 250) / weeks));
+    const room = Math.max(1, Math.floor((cell - 38) / 20));
+    const grid = h("div", "month");
+    grid.style.setProperty("--cell", `${cell}px`);
+    for (let i = 0; i < 7; i++) grid.append(txt("span", "", formatDate(hass, dayStart(from, i), { weekday: "short" })));
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = dayStart(from, i);
+      const found = onDay(events, d);
+      const paint = (el, e) => {
+        const color = calendarColor(hass, this._config, e.cal);
+        el.style.setProperty("--c", cssColor(color));
+        el.style.setProperty("--t", textOn(color, this));
+        return el;
+      };
+      const shown = found.length > room ? found.slice(0, Math.max(1, room - 1)) : found;
+      const names = h("span", "names", ...shown.map((e) => paint(txt("em", "", e.title), e)), shown.length < found.length && txt("small", "", `+${found.length - shown.length} mehr`));
+      const el = h("button", "day press", txt("span", "no", String(d.getDate())), h("span", "dots", ...found.slice(0, 3).map((e) => paint(h("i"), e))), names);
+      el.classList.toggle("out", d.getMonth() !== this._month.getMonth());
+      el.classList.toggle("now", dayKey(d) === dayKey(new Date()));
+      el.classList.toggle("sel", dayKey(d) === dayKey(this._day));
+      el.setAttribute("aria-label", `${formatDate(hass, d, { day: "numeric", month: "long" })}, ${found.length} ${found.length === 1 ? "Termin" : "Termine"}`);
+      el.setAttribute("aria-pressed", String(dayKey(d) === dayKey(this._day)));
+      el.addEventListener("click", () => this._go({ _day: d, ...(d.getMonth() !== this._month.getMonth() ? { _month: new Date(d.getFullYear(), d.getMonth(), 1) } : {}) }));
+      grid.append(el);
+    }
+    const found = onDay(events, this._day);
+    const side = h("div", "side", txt("h4", "", dayName(hass, this._day)), ...found.map((e) => this._row(e, this._day)), !found.length && this._events && txt("p", "none", "Nichts eingetragen"));
+    if (this._writable()) {
+      const chip = (q, label, icon) => {
+        const b = h("button", "chip press", ico(icon || "mdi:calendar"), label);
+        b.addEventListener("click", () => this._form(b, { day: this._day, pick: q }));
+        return b;
+      };
+      side.append(txt("h4", "", "Neuer Termin"), h("div", "chips", ...list(this._config.quick || QUICK).map((q) => chip(q.name, q.name, q.icon)), chip(undefined, "Anderes", "mdi:pencil")));
+    } else if (!this._entities.size) side.append(txt("p", "none", "Es gibt noch keinen Kalender. Du kannst ihn beim Bearbeiten der Karte anlegen."));
+    const title = txt("h3", "", formatDate(hass, this._month, { month: "long", year: "numeric" }));
+    return [h("div", "bar2", h("div", "nav", step("mdi:chevron-left", -1, "Voriger Monat"), title, step("mdi:chevron-right", 1, "Nächster Monat")), this._switch()), h("div", "split", grid, side)];
+  }
+
+  _form(source, what) {
+    if (this.preview) return;
+    const { exclude, colors, quick } = this._config;
+    const own = what.event && (calendarCan(this._hass, what.event.cal, "update") || calendarCan(this._hass, what.event.cal, "remove"));
+    this._popup = TafelPopup.open(this, {
+      config: { style: "glass", width: 540, cards: [{ type: "custom:tafel-termin", exclude, colors, quick, ...what }] },
+      source,
+      title: what.event ? (own ? "Termin ändern" : "Termin") : "Neuer Termin",
+      icon: what.event && !own ? "mdi:calendar-lock" : "mdi:calendar-edit",
+      color: () => BLUE,
+    });
+  }
+}
+
+const EVENT_STYLE = `
+  .form { display: grid; gap: 9px; grid-template-columns: minmax(0, 1fr); color: var(--primary-text-color, #15181c); font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+  h4 { margin: 8px 4px 0; font-size: 16px; font-weight: 700; } h4:first-child { margin-top: 0; }
+  label { display: block; min-width: 0; font-size: 14px; } label > input, label > select, label > textarea { display: block; width: 100%; margin-top: 4px; }
+  input:not([type="checkbox"]), select, textarea { font: inherit; font-size: 17px; color: inherit; min-height: 50px; min-width: 0; padding: 8px 13px; border-radius: 16px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); background: color-mix(in srgb, var(--card-background-color, #fff) 70%, transparent); }
+  option { color: #15181c; background: #fff; } input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid ${BLUE}; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; } .tick { display: flex; align-items: center; align-self: end; gap: 10px; min-height: 50px; font-size: 16px; padding: 0 4px; } .tick input { width: 22px; height: 22px; accent-color: ${BLUE}; }
+  details summary { cursor: pointer; padding: 10px 4px; font-size: 16px; font-weight: 500; } details > div { display: grid; gap: 9px; } .oops { margin: 0 4px; font-size: 15px; color: var(--error-color, ${RED}); }
+  .end { display: flex; gap: 9px; margin-top: 6px; position: sticky; bottom: 0; z-index: 1; } .end button { flex: 1; min-height: 52px; border-radius: 26px; font-size: 17px; font-weight: 500; } .save { background: ${BLUE}; color: #fff; } .del { background: color-mix(in srgb, ${RED} 16%, var(--card-background-color, #fff)); color: var(--primary-text-color, #15181c); } .del.sure { background: ${RED}; color: #fff; } button:disabled { opacity: .5; }
+  .show b { display: block; font-size: 20px; } .show p { margin: 6px 0 0; font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+`;
+
+/** Inhalt des Fensters zum Eintragen und Ändern. */
+class TafelTermin extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+  }
+
+  setConfig(config) {
+    this._config = config;
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) this._build();
+  }
+
+  _build() {
+    const { event, day, pick } = this._config;
+    const style = document.createElement("style");
+    style.textContent = STYLE + CALENDAR_STYLE + EVENT_STYLE;
+    this._box = h("div", "form");
+    this.shadowRoot.replaceChildren(style, this._box);
+    if (event) {
+      this._can = { update: calendarCan(this._hass, event.cal, "update") && !!event.uid, remove: calendarCan(this._hass, event.cal, "remove") && !!event.uid };
+      this._s = { ...event, scope: "one" };
+      if (!this._can.update) return this._show();
+    } else {
+      this._can = { update: true, remove: false };
+      const now = new Date();
+      const start = new Date(day);
+      start.setHours(dayKey(day) === dayKey(now) ? Math.min(22, now.getHours() + 1) : 9);
+      this._s = { title: "", allDay: false, start, end: new Date(+start + HOUR), rrule: "", desc: "", loc: "", cal: this._who() };
+    }
+    this._edit();
+    const q = this._quick().find((x) => x.name === pick);
+    if (q) this._take(q);
+  }
+
+  _quick() {
+    return list(this._config.quick || QUICK);
+  }
+
+  _calendars() {
+    return calendarsOf(this._hass, this._config).filter((id) => calendarCan(this._hass, id, "create"));
+  }
+
+  /** Vorschlag: wer zuletzt gewählt war, sonst der Kalender mit dem Namen des Benutzers. */
+  _who() {
+    const ids = this._calendars();
+    let last;
+    try {
+      last = localStorage.getItem("tafel-kalender-wer");
+    } catch (e) {
+      // Ohne Speicher gibt es eben keinen Vorschlag.
+    }
+    const me = String((this._hass.user || {}).name || "").toLowerCase().split(" ")[0];
+    return ids.includes(last) ? last : ids.find((id) => me && entityName(this._hass, id).toLowerCase().includes(me)) || ids[0];
+  }
+
+  _chips(items, current, pick) {
+    const box = h("div", "chips");
+    items.forEach(({ value, label, icon, color }) => {
+      const b = h("button", "chip press", color ? h("i") : icon && ico(icon), label);
+      if (color) b.style.setProperty("--c", cssColor(color));
+      b.addEventListener("click", () => {
+        mark(value);
+        pick(value);
+      });
+      b.value = value;
+      box.append(b);
+    });
+    const mark = (value) => [...box.children].forEach((b) => {
+      b.classList.toggle("on", b.value === value);
+      b.setAttribute("aria-pressed", String(b.value === value));
+    });
+    mark(current);
+    box.mark = mark;
+    return box;
+  }
+
+  _field(label, type, value, change) {
+    const el = h(type === "area" ? "textarea" : "input");
+    if (type !== "area") el.type = type;
+    el.value = value;
+    el.addEventListener(type === "date" || type === "time" ? "change" : "input", () => change(el.value));
+    const box = h("label", "", label);
+    box.append(el);
+    box.input = el;
+    return box;
+  }
+
+  _edit() {
+    const s = this._s;
+    const hass = this._hass;
+    const c = this._config;
+    const isNew = !c.event;
+    const repeats = !isNew && !!s.rrule;
+    const parts = [];
+    const ids = this._calendars();
+    if (isNew || (!s.rid && !s.rrule && this._can.remove && ids.includes(s.cal)))
+      parts.push(txt("h4", "", "Für wen?"), this._chips(ids.map((id) => ({ value: id, label: entityName(hass, id), color: calendarColor(hass, c, id) })), s.cal, (id) => (s.cal = id)));
+    else parts.push(txt("h4", "", entityName(hass, s.cal)));
+
+    parts.push(txt("h4", "", "Was?"));
+    this._subs = h("div");
+    if (isNew) {
+      this._cats = this._chips(this._quick().map((q) => ({ value: q.name, label: q.name, icon: q.icon || "mdi:calendar" })), "", (name) => this._take(this._quick().find((q) => q.name === name)));
+      parts.push(this._cats, this._subs);
+    }
+    const title = this._field("", "text", s.title, (v) => (s.title = v));
+    this._title = title.input;
+    this._title.placeholder = isNew ? "Oder selbst schreiben" : "Name";
+    this._title.setAttribute("aria-label", "Name des Termins");
+    parts.push(title);
+
+    parts.push(txt("h4", "", "Wann?"));
+    const lastDay = () => (s.allDay ? dayStart(s.end, -1) : s.end);
+    const date = this._field("Tag", "date", "", (v) => v && this._move(fromDay(v)));
+    const until = this._field("Bis Tag", "date", "", (v) => {
+      if (!v) return this._sync();
+      const d = fromDay(v);
+      if (s.allDay) s.end = dayStart(d, 1);
+      else s.end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), s.end.getHours(), s.end.getMinutes());
+      this._sync();
+    });
+    const clock = (label, key) => this._field(label, "time", "", (v) => {
+      if (!v) return this._sync();
+      const [hh, mm] = v.split(":").map(Number);
+      const span = s.end - s.start;
+      s[key] = new Date(s[key].getFullYear(), s[key].getMonth(), s[key].getDate(), hh, mm);
+      if (key === "start") s.end = new Date(+s.start + span);
+      this._sync();
+    });
+    const begin = clock("Von", "start");
+    const end = clock("Bis", "end");
+    const all = h("input");
+    all.type = "checkbox";
+    all.addEventListener("change", () => this._setAllDay(all.checked));
+    const tick = h("label", "tick", all);
+    tick.append("Ganztägig");
+    const times = h("div", "two", begin, end);
+    this._sync = () => {
+      date.input.value = dayKey(s.start);
+      until.input.value = dayKey(lastDay());
+      begin.input.value = clockKey(s.start);
+      end.input.value = clockKey(s.end);
+      all.checked = s.allDay;
+      times.hidden = s.allDay;
+      if (this._repeat) this._repeat.value = s.rrule;
+    };
+    parts.push(h("div", "two", date, tick), times);
+
+    const select = h("select");
+    const known = REPEATS.some(([v]) => v === s.rrule);
+    [...REPEATS, ...(known ? [] : [[s.rrule, "Wie bisher"]])].forEach(([value, label]) => {
+      const o = txt("option", "", label);
+      o.value = value;
+      select.append(o);
+    });
+    select.addEventListener("change", () => (s.rrule = select.value));
+    this._repeat = select;
+    const again = h("label", "", "Wiederholen");
+    again.append(select);
+    // Ein einzelner Termin aus einer Serie hat keine eigene Wiederholung.
+    again.hidden = repeats || (!isNew && !!s.rid);
+    const more = h("details", "", txt("summary", "", "Mehr: Wiederholen, mehrere Tage, Notiz"));
+    more.append(h("div", "", h("div", "two", until, again), this._field("Ort", "text", s.loc, (v) => (s.loc = v)), this._field("Notiz", "area", s.desc, (v) => (s.desc = v))));
+    more.open = !isNew && !!(s.desc || s.loc || dayKey(s.start) !== dayKey(lastDay()));
+    parts.push(more);
+    if (repeats)
+      parts.push(txt("h4", "", "Der Termin wiederholt sich. Was ändern?"), this._chips([{ value: "one", label: "Nur diesen" }, { value: "future", label: "Diesen und alle folgenden" }], s.scope, (v) => {
+        s.scope = v;
+        again.hidden = v === "one";
+      }));
+    this._box.replaceChildren(...parts, ...this._foot());
+    this._sync();
+  }
+
+  _show() {
+    const e = this._s;
+    const hass = this._hass;
+    const day = e.start;
+    const box = h("div", "show", txt("b", "", e.title), txt("p", "", `${dayName(hass, day)}, ${timeText(hass, e, day)}`), txt("p", "", entityName(hass, e.cal)), e.loc && txt("p", "", e.loc), e.desc && txt("p", "", e.desc));
+    const why = txt("p", "none", this._can.remove ? "Ändern geht nur dort, wo der Kalender herkommt. Löschen kannst du hier." : "Dieser Kalender lässt sich hier nur lesen.");
+    const scope = this._can.remove && e.rrule ? this._chips([{ value: "one", label: "Nur diesen" }, { value: "future", label: "Diesen und alle folgenden" }], e.scope, (v) => (e.scope = v)) : null;
+    this._box.replaceChildren(...[box, why, scope, ...(this._can.remove ? this._foot() : [])].filter(Boolean));
+  }
+
+  _foot() {
+    this._oops = txt("p", "oops", "");
+    this._oops.hidden = true;
+    this._oops.setAttribute("role", "alert");
+    const foot = h("div", "end");
+    if (this._can.remove) {
+      const del = txt("button", "del press", "Löschen");
+      del.type = "button";
+      del.addEventListener("click", () => {
+        if (!del.classList.contains("sure")) {
+          del.classList.add("sure");
+          del.textContent = "Wirklich löschen?";
+          setTimeout(() => {
+            del.classList.remove("sure");
+            del.textContent = "Löschen";
+          }, CONFIRM_MS);
+          return;
+        }
+        this._run(() => this._remove());
+      });
+      foot.append(del);
+    }
+    if (this._can.update) {
+      const save = txt("button", "save press", "Speichern");
+      save.type = "button";
+      save.addEventListener("click", () => this._save());
+      foot.append(save);
+    }
+    this._end = foot;
+    return [this._oops, foot];
+  }
+
+  /** Schnellauswahl angetippt: Name übernehmen, bei „Arzt“ gleich fragen, welcher. */
+  _take(q) {
+    if (!q) return;
+    const s = this._s;
+    const put = (name) => {
+      s.title = name;
+      this._title.value = name;
+    };
+    this._cats.mark(q.name);
+    put(q.name);
+    if (!!q.all_day !== s.allDay) this._setAllDay(!!q.all_day);
+    s.rrule = q.repeat || "";
+    this._sync();
+    const items = list(q.items);
+    this._subs.replaceChildren(...(items.length ? [this._chips(items.map((x) => ({ value: x, label: x })), "", put)] : []));
+  }
+
+  _move(day) {
+    const s = this._s;
+    const span = s.allDay ? Math.round((s.end - s.start) / DAY) : s.end - s.start;
+    s.start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), s.start.getHours(), s.start.getMinutes());
+    s.end = s.allDay ? dayStart(s.start, span) : new Date(+s.start + span);
+    this._sync();
+  }
+
+  _setAllDay(on) {
+    const s = this._s;
+    if (on !== s.allDay) {
+      const last = s.allDay ? dayStart(s.end, -1) : dayStart(s.end);
+      s.allDay = on;
+      if (on) [s.start, s.end] = [dayStart(s.start), dayStart(last, 1)];
+      else {
+        s.start = new Date(s.start.getFullYear(), s.start.getMonth(), s.start.getDate(), 9);
+        s.end = new Date(last.getFullYear(), last.getMonth(), last.getDate(), 10);
+      }
+    }
+    this._sync();
+  }
+
+  _fail(text) {
+    setText(this._oops, text);
+  }
+
+  _save() {
+    const s = this._s;
+    if (!s.title.trim()) return this._fail("Bitte noch sagen, was ansteht.");
+    if (!s.cal) return this._fail("Bitte noch auswählen, für wen.");
+    if (s.end <= s.start) return this._fail("Das Ende muss nach dem Anfang liegen.");
+    const event = this._config.event;
+    const at = (d) => (s.allDay ? dayKey(d) : d.toISOString());
+    const data = { summary: s.title.trim(), dtstart: at(s.start), dtend: at(s.end), ...(s.desc.trim() ? { description: s.desc.trim() } : {}), ...(s.loc.trim() ? { location: s.loc.trim() } : {}) };
+    if (s.rrule && (!event || !event.rrule || s.scope === "future")) data.rrule = s.rrule;
+    const create = () => this._hass.callWS({ type: "calendar/event/create", entity_id: s.cal, event: data });
+    this._run(async () => {
+      if (!event) {
+        await create();
+        try {
+          localStorage.setItem("tafel-kalender-wer", s.cal);
+        } catch (e) {
+          // Der Vorschlag fürs nächste Mal ist nicht wichtig.
+        }
+      } else if (s.cal !== event.cal) {
+        // Für jemand anderen: dort eintragen, dann hier löschen. So geht bei einem Fehler nichts verloren.
+        await create();
+        await this._remove();
+      } else await this._hass.callWS({ type: "calendar/event/update", entity_id: event.cal, uid: event.uid, ...this._which(), event: data });
+    });
+  }
+
+  _which() {
+    const e = this._config.event;
+    return { ...(e.rid ? { recurrence_id: e.rid } : {}), ...(e.rid && e.rrule && this._s.scope === "future" ? { recurrence_range: "THISANDFUTURE" } : {}) };
+  }
+
+  _remove() {
+    const e = this._config.event;
+    return this._hass.callWS({ type: "calendar/event/delete", entity_id: e.cal, uid: e.uid, ...this._which() });
+  }
+
+  async _run(work) {
+    const buttons = [...this._end.children];
+    buttons.forEach((b) => (b.disabled = true));
+    this._fail("");
+    try {
+      await work();
+      const popup = closestDeep(this, "tafel-popup");
+      if (popup) popup.close();
+    } catch (err) {
+      console.error("tafel-card:", err);
+      this._fail(`Das hat nicht geklappt${err && err.message ? `: ${err.message}` : "."}`);
+      buttons.forEach((b) => (b.disabled = false));
+    }
+    calendarBus.dispatchEvent(new Event("change"));
+  }
+
+  getCardSize() {
+    return 6;
+  }
 }
 
 /* ---------- Raumleiste ---------- */
@@ -3631,7 +4355,7 @@ function glassy(card) {
   return { ...rest, style: "glass", ...(subs.length ? { sub_buttons: subs } : {}) };
 }
 const STACK = "custom:tafel-querstapel";
-const isList = (c) => [LIGHTS, WINDOWS, HEATING, PERSON, NOTICES].includes(c.type);
+const isList = (c) => [LIGHTS, WINDOWS, HEATING, PERSON, NOTICES, CALENDAR].includes(c.type);
 const isOwnCard = (c) => ["custom:tafel-card", STACK].includes(c.type) || isList(c);
 /** Aussehen setzen, bei Querstapeln samt Inhalt. */
 function restyle(c, style) {
@@ -3869,6 +4593,7 @@ const KINDS = {
   windows: ["Fenster und Türen", "Offene oben, einzeln anklickbar", () => [mini("mdi:window-open-variant", "Bad", BLUE), mini("mdi:door-open", "Balkon", BLUE), mini("mdi:window-closed-variant", "Küche")]],
   person: ["Person, Tier, Auto", "Wo ist wer? Mit Landkarte", () => [mini("mdi:face-man", "Zuhause", GREEN), mini("mdi:paw", "Unterwegs", BLUE)]],
   notices: ["Meldeleiste", "Nur da, wenn etwas los ist", () => [mini("mdi:washing-machine", "42 Min.", BLUE), mini("mdi:mailbox-up", "Post", YELLOW), mini("mdi:battery-alert", "Leer", RED)]],
+  calendar: ["Kalender", "Termine sehen und eintragen", () => [mini("mdi:calendar-alert", "Heute", ORANGE), mini("mdi:stethoscope", "Arzt", BLUE)]],
   slider: ["Regler", "Lampe, Rollo, Lautstärke", () => [mini("mdi:lightbulb", "", YELLOW), h("span", "knob")]],
 };
 
@@ -4409,7 +5134,7 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Was möchtest du anlegen?",
       content: [
-        this._kinds(["button", "stack", "bar", "notices", "person", "lights", "heating", "windows", "gauge", "separator"], (key) => {
+        this._kinds(["button", "stack", "bar", "notices", "calendar", "person", "lights", "heating", "windows", "gauge", "separator"], (key) => {
           if (key === "button") return device(this._pickDevice([]));
           if (key === "gauge")
             return device({
@@ -4421,6 +5146,7 @@ class TafelEditor extends HTMLElement {
           if (key === "stack") return this._retype({ ...outer, type: STACK, ...TafelQuerstapel.getStubConfig() });
           if (key === "bar") return this._retype({ type: "custom:tafel-raumleiste", ...TafelRaumleiste.getStubConfig() });
           if (key === "notices") return this._retype({ ...outer, type: NOTICES, ...TafelMeldungen.getStubConfig() });
+          if (key === "calendar") return this._retype({ ...outer, type: CALENDAR });
           return this._retype({ ...outer, type: key === "person" ? PERSON : COUNTS[key].type });
         }),
       ],
@@ -4888,6 +5614,177 @@ class TafelEditor extends HTMLElement {
             ]
           : []),
         path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  /* --- Seiten: Kalender --- */
+
+  _page_calendar({ path }) {
+    const c = this._get(path);
+    const hass = this._hass;
+    const put = (key) => (v) => this._set([...path, key], v);
+    const button = !["list", "month"].includes(c.view);
+    const ids = calendarsOf(hass);
+    return {
+      title: "Kalender",
+      back: this._untouched(path),
+      content: [
+        this._listPreview(path),
+        this._segment([[undefined, "Button"], ["month", "Monat"], ["list", "Liste"]], button ? undefined : c.view, put("view")),
+        button && txt("p", "hint", "Der Button leuchtet, wenn heute noch etwas ansteht. Antippen öffnet den Kalender."),
+        txt("h3", "", "Kalender"),
+        ...ids.map((id) => {
+          const box = this._check(entityName(hass, id), !list(c.exclude).includes(id), (on) => {
+            const now = list(this._get([...path, "exclude"]));
+            const next = on ? now.filter((x) => x !== id) : [...now, id];
+            this._set([...path, "exclude"], next.length ? next : undefined, false);
+          });
+          const more = h("button", "icon", ico("mdi:circle"));
+          more.style.color = cssColor(calendarColor(hass, c, id));
+          more.setAttribute("aria-label", `Farbe von ${entityName(hass, id)}`);
+          more.addEventListener("click", () => this._go("calendarcolor", { path, id }));
+          return h("div", "member", box, more);
+        }),
+        txt("p", "hint", "Lege für jede Person einen eigenen Kalender an, dann kannst du beim Eintragen auswählen, für wen der Termin ist."),
+        this._row("mdi:account-plus", "Kalender anlegen", "Zum Beispiel für dich oder für die Familie", () => this._go("newcalendar", { path })),
+        this._row("mdi:link-plus", "ICS-Link hinzufügen", "Müll, Ferien, Verein. Nur zum Lesen", () => this._go("newcalendar", { path, ics: true })),
+        this._row("mdi:stethoscope", "Schnellauswahl", list(c.quick || QUICK).map((q) => q.name).join(", "), () => this._go("quick", { path })),
+        ...(button
+          ? [
+              txt("h3", "", "Farbe, wenn heute etwas ansteht"),
+              this._dots(c.today_color, put("today_color"), "Orange"),
+              txt("h3", "", "Farbe sonst"),
+              this._dots(c.color, put("color"), c.style === "solid" ? "Blau" : "Glas"),
+              txt("h3", "", "Der Kalender öffnet mit"),
+              this._segment([[undefined, "Monat"], ["list", "Liste"]], c.start === "list" ? "list" : undefined, put("start")),
+              txt("h3", "", "Größe des Fensters auf Computer und Tablet"),
+              this._segment([[undefined, "Groß (3/4)"], ["normal", "Normal"]], c.popup_size === "normal" ? "normal" : undefined, put("popup_size")),
+              ...this._sizePick("Größe des Buttons", path, "size"),
+              ...this._listStyle(path),
+              this._form(NAME_SCHEMA, c, (v) => this._set(path, v, false)),
+            ]
+          : []),
+        txt("h3", "", "Die Liste zeigt"),
+        this._segment([[7, "7 Tage"], [undefined, "14 Tage"], [30, "30 Tage"]], [7, 30].includes(c.days) ? c.days : undefined, put("days")),
+        path.length > 0 && this._widthAndPlace(path),
+      ],
+    };
+  }
+
+  _page_calendarcolor({ path, id }) {
+    const c = this._get(path);
+    return {
+      title: `Farbe: ${entityName(this._hass, id)}`,
+      content: [
+        this._dots(calendarColor(this._hass, c, id), (color) => {
+          this._stack.pop();
+          this._set([...path, "colors"], { ...c.colors, [id]: color });
+        }),
+      ],
+    };
+  }
+
+  /** Legt den Kalender direkt in Home Assistant an, wie unter „Geräte & Dienste“. */
+  _page_newcalendar({ path, ics }) {
+    const field = (label, type, hint) => {
+      const el = h("input", "search");
+      el.type = type;
+      el.placeholder = hint;
+      el.setAttribute("aria-label", label);
+      return el;
+    };
+    const name = field("Name", "text", ics ? "Name, z. B. Müll" : "Name, z. B. Lisa");
+    const url = field("Link", "url", "https://…");
+    const oops = txt("p", "note", "");
+    oops.hidden = true;
+    oops.setAttribute("role", "alert");
+    const go = txt("button", "main", ics ? "Hinzufügen" : "Anlegen");
+    const say = (text) => setText(oops, text);
+    go.addEventListener("click", async () => {
+      const title = name.value.trim();
+      const link = url.value.trim();
+      if (!title) return say("Bitte einen Namen eingeben.");
+      if (ics && !link) return say("Bitte den Link eingeben.");
+      const before = calendarsOf(this._hass);
+      go.disabled = true;
+      say("");
+      try {
+        const base = "config/config_entries/flow";
+        const flow = await this._hass.callApi("POST", base, { handler: ics ? "remote_calendar" : "local_calendar" });
+        const res = await this._hass.callApi("POST", `${base}/${flow.flow_id}`, ics ? { calendar_name: title, url: link, verify_ssl: true } : { calendar_name: title, import: "create_empty" });
+        if (res.type !== "create_entry") {
+          if (res.type === "form") this._hass.callApi("DELETE", `${base}/${flow.flow_id}`).catch(() => {});
+          const taken = res.reason === "already_configured";
+          say(taken ? "Den gibt es schon." : res.step_id === "auth" ? "Der Link braucht Benutzername und Passwort. Lege ihn bitte unter Einstellungen, Geräte & Dienste an." : "Der Link ließ sich nicht laden. Stimmt die Adresse?");
+          go.disabled = false;
+          return;
+        }
+        // Kurz warten, bis der neue Kalender da ist.
+        for (let i = 0; i < 25 && calendarsOf(this._hass).length === before.length; i++) await new Promise((r) => setTimeout(r, 200));
+        // Bisherige Farben festhalten, damit der Neue sie nicht verschiebt.
+        const c = this._get(path);
+        const colors = { ...c.colors };
+        before.forEach((id, i) => (colors[id] = colors[id] || CALENDAR_COLORS[i % CALENDAR_COLORS.length]));
+        const free = CALENDAR_COLORS.filter((x) => !Object.values(colors).includes(x));
+        calendarsOf(this._hass).filter((id) => !before.includes(id)).forEach((id) => (colors[id] = free.shift() || GREY));
+        this._stack = this._stack.filter((p) => p.name !== "newcalendar");
+        this._set([...path, "colors"], colors);
+      } catch (err) {
+        console.error("tafel-card:", err);
+        say("Das hat nicht geklappt. Kalender kann nur ein Administrator anlegen.");
+        go.disabled = false;
+      }
+    });
+    return {
+      title: ics ? "ICS-Link hinzufügen" : "Kalender anlegen",
+      content: [
+        txt("p", "hint", ics ? "Home Assistant lädt den Kalender einmal am Tag neu. Eintragen kannst du dort nichts." : "Der Kalender wird bei dir in Home Assistant gespeichert. Du kannst Termine eintragen, ändern und löschen."),
+        name,
+        ics && url,
+        oops,
+        go,
+      ],
+    };
+  }
+
+  _page_quick({ path }) {
+    const all = list(this._get([...path, "quick"]) || QUICK);
+    return {
+      title: "Schnellauswahl",
+      content: [
+        txt("p", "hint", "Diese Buttons stehen beim Eintragen bereit."),
+        ...all.map((q, i) => this._row(q.icon || "mdi:calendar", q.name, list(q.items).join(", "), () => this._go("quickitem", { path, index: i }))),
+        this._row("mdi:plus", "Neuer Eintrag", "", () => {
+          this._stack.push({ name: "quickitem", path, index: all.length });
+          this._set([...path, "quick"], [...all, { name: "Neu", icon: "mdi:calendar" }]);
+        }, { end: "" }),
+        this._get([...path, "quick"]) && this._delete("Alles zurücksetzen", () => this._set([...path, "quick"], undefined)),
+      ],
+    };
+  }
+
+  _page_quickitem({ path, index }) {
+    const all = () => list(this._get([...path, "quick"]) || QUICK);
+    const q = all()[index] || {};
+    const save = (change, draw) => this._set([...path, "quick"], all().map((x, i) => (i === index ? { ...x, ...change } : x)), draw);
+    const items = h("input", "search");
+    items.value = list(q.items).join(", ");
+    items.placeholder = "Hausarzt, Zahnarzt";
+    items.setAttribute("aria-label", "Zweite Auswahl");
+    items.addEventListener("input", () => save({ items: items.value.split(",").map((x) => x.trim()).filter(Boolean) }, false));
+    return {
+      title: q.name || "Eintrag",
+      content: [
+        this._form(NAME_SCHEMA, { name: q.name, icon: q.icon }, (v) => save({ name: v.name || "Neu", icon: v.icon }, false)),
+        txt("h3", "", "Zweite Auswahl, mit Komma getrennt"),
+        items,
+        this._check("Ganztägig", !!q.all_day, (on) => save({ all_day: on || undefined }, false)),
+        this._check("Jedes Jahr", q.repeat === "FREQ=YEARLY", (on) => save({ repeat: on ? "FREQ=YEARLY" : undefined }, false)),
+        this._delete("Eintrag löschen", () => {
+          this._stack.pop();
+          this._set([...path, "quick"], all().filter((_, i) => i !== index));
+        }),
       ],
     };
   }
@@ -5660,6 +6557,7 @@ class TafelEditor extends HTMLElement {
       ),
       stack: () => append({ type: STACK, columns: 4, cards: [] }),
       lights: () => append({ type: LIGHTS }),
+      calendar: () => append(inStack ? { type: CALENDAR } : { type: CALENDAR, view: "month" }),
       windows: () => append({ type: WINDOWS }),
       person: () => {
         if (!inStack) return append({ type: PERSON, grid_options: { columns: 6 } });
@@ -5683,9 +6581,9 @@ class TafelEditor extends HTMLElement {
     return {
       title: "Was möchtest du hinzufügen?",
       content: inStack
-        ? [this._kinds(["button", "gauge", "person"], pick), blank, other]
+        ? [this._kinds(["button", "gauge", "person", "calendar"], pick), blank, other]
         : [
-            this._kinds(["button", "stack", "slider", "person", "lights", "heating", "windows", "gauge", "separator"], pick),
+            this._kinds(["button", "stack", "slider", "person", "calendar", "lights", "heating", "windows", "gauge", "separator"], pick),
             this._row("mdi:lightbulb", "Schalter", "Klein, Antippen schaltet direkt", device("Welches Gerät schalten?", switchable, (id) => withWidth(suggestCard(hass, id, true), 6))),
             this._row("mdi:thermometer", "Messwert", "Temperatur, Fenster, Strom …", device("Welcher Messwert?", (id) => ["sensor", "binary_sensor"].includes(domainOf(id)), (id) => withWidth(suggestCard(hass, id, true), 6))),
             this._row("mdi:cctv", "Kamera", "Livebild", device("Welche Kamera?", (id) => domainOf(id) === "camera", (id) => ({ type: "picture-entity", entity: id, camera_view: "live", show_name: false, show_state: false }))),
@@ -5738,6 +6636,7 @@ class TafelEditor extends HTMLElement {
     if (c.type === HEATING) return this._page_heating({ path });
     if (c.type === PERSON) return this._page_person({ path });
     if (c.type === NOTICES) return this._page_notices({ path });
+    if (c.type === CALENDAR) return this._page_calendar({ path });
     const slot = h("div");
     loadCardEditors().then(() => {
       const el = document.createElement("hui-card-element-editor");
@@ -6019,6 +6918,11 @@ class TafelMeldungenEditor extends TafelEditor {
     return { name: "notices", path: [] };
   }
 }
+class TafelKalenderEditor extends TafelEditor {
+  _home() {
+    return { name: "calendar", path: [] };
+  }
+}
 class TafelPersonEditor extends TafelEditor {
   _home() {
     return { name: "person", path: [] };
@@ -6065,6 +6969,9 @@ define("tafel-heizung-editor", TafelHeizungEditor);
 define("tafel-meldungen", TafelMeldungen);
 define("tafel-meldungen-editor", TafelMeldungenEditor);
 define("tafel-person", TafelPerson);
+define("tafel-kalender", TafelKalender);
+define("tafel-termin", TafelTermin);
+define("tafel-kalender-editor", TafelKalenderEditor);
 define("tafel-standort", TafelStandort);
 define("tafel-person-editor", TafelPersonEditor);
 define("tafel-card-editor", TafelCardEditor);
@@ -6073,7 +6980,7 @@ define("tafel-raumleiste-editor", TafelRaumleisteEditor);
 window.customCards = window.customCards || [];
 // Home Assistant sucht den Namen im Fenstertitel mit find() in dieser Liste. Die Arten ohne eigenen Eintrag
 // bekommen ihn hier, sonst stünde dort nur „-Karte anpassen“. In der Auswahl selbst erscheinen sie nicht.
-const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter", "tafel-fenster": "Tafel Fenster", "tafel-heizung": "Tafel Heizung", "tafel-person": "Tafel Person", "tafel-meldungen": "Tafel Meldeleiste" };
+const TITLES = { "tafel-raumleiste": "Tafel Raumleiste", "tafel-querstapel": "Tafel Querstapel", "tafel-lichter": "Tafel Lichter", "tafel-fenster": "Tafel Fenster", "tafel-heizung": "Tafel Heizung", "tafel-person": "Tafel Person", "tafel-meldungen": "Tafel Meldeleiste", "tafel-kalender": "Tafel Kalender" };
 Object.defineProperty(window.customCards, "find", {
   configurable: true,
   writable: true,
@@ -6086,6 +6993,6 @@ window.customCards.push({
   type: "tafel-card",
   name: "Tafel Card",
   preview: true,
-  description: "Button, Querstapel, Raumleiste, Meldeleiste, Personen, Lichterliste, Heizung, Fenster, Rundanzeige oder Trennzeile",
+  description: "Button, Querstapel, Raumleiste, Meldeleiste, Kalender, Personen, Lichterliste, Heizung, Fenster, Rundanzeige oder Trennzeile",
 });
 console.info(`%c TAFEL-CARD %c ${VERSION} `, `background:${BLUE};color:#fff;font-weight:700`, `background:${YELLOW};color:#15181c`);
