@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.14.0";
+const VERSION = "0.15.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -546,7 +546,7 @@ const POPUP_STYLE = `
   :host(.anchored) .arrow { display: block; }
   .body { position: relative; border-radius: 0 0 var(--tafel-radius, 18px) var(--tafel-radius, 18px); min-height: 0; padding: 16px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 10px;
     grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: start; }
-  .body > * { min-width: 0; }
+  .body > * { min-width: 0; } .body.naming > :not(tafel-namen) { display: none; }
   .body.cols { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 20px; }
   .col { display: grid; gap: 10px; grid-template-columns: repeat(12, minmax(0, 1fr)); align-content: start; } .col > * { min-width: 0; }
   .col > tafel-kalender, .col > tafel-standort { grid-column: 1 / -1 !important; }
@@ -1618,19 +1618,137 @@ function swapCard(node, old, next, found) {
   return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, swapCard(v, old, next, found)]));
 }
 
-const HIDE_STYLE = `
+const EDIT_STYLE = `
   [hidden] { display: none !important; }
   .first { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } .first > tafel-card { flex: 1 1 260px; min-width: 0; } .first > .pill { margin-left: auto; }
-  button { font: inherit; color: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-  button:focus-visible { outline: 3px solid ${BLUE}; outline-offset: 2px; }
+  .pill, .lamp, .editbar { font-family: var(--ha-font-family-body, Roboto, sans-serif); color: var(--primary-text-color, #15181c); }
+  .pill, .lamp button { font-size: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .pill:focus-visible, .lamp button:focus-visible, .lamp input:focus-visible { outline: 3px solid ${BLUE}; outline-offset: 1px; }
   .pill { flex: none; display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 14px; font-weight: 500; background: color-mix(in srgb, currentColor 12%, transparent); --mdc-icon-size: 20px; }
   .pill.ok { background: ${BLUE}; color: #fff; } .pill:disabled { opacity: .5; }
-  .bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 22px; background: var(--card-background-color, #fff); color: var(--primary-text-color); box-shadow: 0 2px 10px #0003; }
-  .bar span { flex: 1 1 130px; min-width: 0; font-size: 15px; line-height: 1.25; }
-  .lamp { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; padding: 6px 16px; border-radius: 20px; text-align: left; font-size: 16px; background: color-mix(in srgb, var(--card-background-color, #fff) 55%, transparent); border: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
-  .lamp span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .lamp small { display: block; font-size: 13px; } .lamp ha-icon { flex: none; }
-  .lamp.gone { border-style: dashed; background: none; } .lamp.gone span, .lamp.gone ha-icon { opacity: .65; }
+  .editbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 22px; background: var(--card-background-color, #fff); box-shadow: 0 2px 10px #0003; }
+  .editbar > span { flex: 1 1 130px; min-width: 0; font-size: 15px; line-height: 1.25; }
+  .lamp { box-sizing: border-box; display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 56px; padding: 5px 6px 5px 16px; border-radius: 20px; font-size: 16px; background: color-mix(in srgb, var(--card-background-color, #fff) 55%, transparent); border: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+  .lamp .who { flex: 1; min-width: 0; min-height: 44px; padding: 0; text-align: left; font-family: inherit; color: inherit; background: none; overflow-wrap: anywhere; line-height: 1.25; } .lamp small { display: block; font-size: 13px; }
+  .lamp input { flex: 1; box-sizing: border-box; min-width: 0; height: 44px; margin-left: -8px; padding: 0 10px; border: 1px solid ${BLUE}; border-radius: 12px; font: inherit; font-size: 16px; color: inherit; background: var(--card-background-color, #fff); }
+  .lamp .tool { flex: none; width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border-radius: 50%; color: inherit; background: color-mix(in srgb, currentColor 9%, transparent); --mdc-icon-size: 21px; }
+  .lamp.gone { border-style: dashed; background: none; } .lamp.gone .who { opacity: .65; }
 `;
+
+/** Neue Fassung des Dashboards, in der old durch next ersetzt ist. undefined, wenn old dort nicht zu finden ist. */
+function savePlan(hass, old, next) {
+  const lovelace = openDashboard(hass);
+  if (!lovelace) return undefined;
+  const found = { count: 0 };
+  const config = swapCard(lovelace.rawConfig || lovelace.config, old, next, found);
+  return found.count ? { lovelace, config } : undefined;
+}
+
+const editPill = (label, onClick) => {
+  const b = h("button", "pill press", ico("mdi:pencil"), txt("span", "", label));
+  b.addEventListener("click", onClick);
+  return b;
+};
+
+/** items = { id: { name, … } } mit neuen Namen. Leere Einträge fallen weg. */
+function withNames(config, names) {
+  const { items, ...rest } = config;
+  const next = { ...(items || {}) };
+  names.forEach((name, id) => {
+    const { name: old, ...other } = next[id] || {};
+    next[id] = name ? { ...other, name } : other;
+    if (!Object.keys(next[id]).length) delete next[id];
+  });
+  return Object.keys(next).length ? { ...rest, items: next } : rest;
+}
+
+/**
+ * Bearbeiten direkt in der geöffneten Liste. rows = [{ id, original, name, out }], hide: mit Auge zum Ausblenden.
+ * leave() beendet ohne Änderung, save(names, gone) speichert: names = Map der geänderten Namen, gone = ausgeblendete IDs.
+ */
+function editList({ rows, hide, leave, save }) {
+  const text = txt("span", "", hide ? "Stift: Name ändern. Auge: ausblenden." : "Tippe auf einen Stift, um den Namen zu ändern.");
+  const cancel = txt("button", "pill press", "Abbrechen");
+  const ok = txt("button", "pill press ok", "Speichern");
+  const state = rows.map((x) => ({ ...x, now: x.name || "", hidden: !!x.out }));
+  cancel.addEventListener("click", leave);
+  ok.addEventListener("click", async () => {
+    const names = new Map(state.filter((x) => x.now !== (x.name || "")).map((x) => [x.id, x.now]));
+    if (!names.size && state.every((x) => x.hidden === !!x.out)) return leave();
+    ok.disabled = cancel.disabled = true;
+    setText(text, "Wird gespeichert …");
+    try {
+      await save(names, state.filter((x) => x.hidden).map((x) => x.id));
+    } catch (err) {
+      console.error("tafel-card:", err);
+      setText(text, "Speichern hat nicht geklappt. Lade die Seite neu und versuch es noch einmal.");
+      ok.disabled = cancel.disabled = false;
+    }
+  });
+  const tool = (icon, label) => {
+    const b = h("button", "tool press", ico(icon));
+    b.setAttribute("aria-label", label);
+    return b;
+  };
+  const nodes = state.map((x) => {
+    const title = h("span");
+    const note = h("small");
+    const who = h("button", "who", title, note);
+    const input = h("input");
+    input.type = "text";
+    input.placeholder = x.original;
+    input.setAttribute("aria-label", `Name für ${x.original}`);
+    input.hidden = true;
+    const pencil = tool("mdi:pencil", `${x.original} umbenennen`);
+    const eye = hide && tool("mdi:eye", `${x.original} ausblenden`);
+    const row = h("div", "lamp wide", who, input, pencil, eye);
+    const draw = () => {
+      setText(title, x.now || x.original);
+      setText(note, [x.hidden && "Ausgeblendet", x.now && `Eigentlich: ${x.original}`].filter(Boolean).join(", "));
+      note.hidden = !note.textContent;
+      row.classList.toggle("gone", x.hidden);
+      if (!eye) return;
+      setIcon(eye.firstChild, x.hidden ? "mdi:eye-off" : "mdi:eye");
+      eye.setAttribute("aria-pressed", String(x.hidden));
+    };
+    const typing = (on) => {
+      who.hidden = on;
+      input.hidden = !on;
+      setIcon(pencil.firstChild, on ? "mdi:check" : "mdi:pencil");
+      if (!on) return draw();
+      input.value = x.now || x.original;
+      input.focus();
+      input.select();
+    };
+    input.addEventListener("input", () => {
+      const v = input.value.trim();
+      x.now = v === x.original ? "" : v;
+    });
+    // Tasten sollen im Feld bleiben: Home Assistant und das Pop-up hören sonst mit.
+    ["keydown", "keyup", "keypress"].forEach((t) => input.addEventListener(t, (e) => {
+      e.stopPropagation();
+      if (t === "keydown" && (e.key === "Enter" || e.key === "Escape")) typing(false);
+    }));
+    input.addEventListener("blur", () => setTimeout(() => !input.hidden && typing(false), 150));
+    who.addEventListener("click", () => typing(true));
+    // Der Haken ist beim Antippen schon durch das Verlassen des Feldes dran, deshalb den Stand vorher merken.
+    let open = false;
+    pencil.addEventListener("pointerdown", () => (open = !input.hidden));
+    pencil.addEventListener("click", (e) => (typing(e.detail ? !open : input.hidden), (open = false)));
+    if (eye) eye.addEventListener("click", () => ((x.hidden = !x.hidden), draw()));
+    draw();
+    return row;
+  });
+  return [h("div", "wide editbar", text, cancel, ok), ...nodes];
+}
+
+/** Speichert next anstelle von old im Dashboard. */
+async function saveCard(hass, old, next) {
+  const plan = savePlan(hass, old, next);
+  if (!plan) throw new Error("Liste im Dashboard nicht gefunden");
+  await plan.lovelace.saveConfig(plan.config);
+}
+const withHidden = ({ exclude, ...rest }, gone) => (gone.length ? { ...rest, exclude: gone } : rest);
 
 /** Gemeinsame Basis: alles Aktive oben. Die Liste sortiert sich selbst um. */
 class TafelListe extends HTMLElement {
@@ -1648,7 +1766,7 @@ class TafelListe extends HTMLElement {
     this._config = config || {};
     this._cards.clear();
     this._key = undefined;
-    this._hiding = false;
+    this._editing = false;
     if (this._hass) this.hass = this._hass;
   }
 
@@ -1673,7 +1791,7 @@ class TafelListe extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    if (!this._config || this._hiding) return;
+    if (!this._config || this._editing) return;
     const c = this._config;
     const all = membersOf(hass, this._kind, c).filter((id) => !OFFLINE.includes(hass.states[id].state));
     const pick = (active) =>
@@ -1694,7 +1812,7 @@ class TafelListe extends HTMLElement {
       const [top, bottom] = this._heads(on.length, all.length);
       const style = document.createElement("style");
       style.textContent = `:host { display: grid; gap: ${c.size === "small" ? 7 : 10}px; grid-template-columns: repeat(${Number(c.columns) === 2 ? 2 : 1}, minmax(0, 1fr)); } .wide { grid-column: 1 / -1; }`;
-      style.textContent += HIDE_STYLE;
+      style.textContent += EDIT_STYLE;
       const first = h("div", "wide first", head(top));
       this._first = first;
       this._offered = false;
@@ -1702,88 +1820,39 @@ class TafelListe extends HTMLElement {
       this.shadowRoot.replaceChildren(style, first, ...on.map((id) => this._card(id)), ...(off.length ? [head(bottom), ...off.map((id) => this._card(id))] : []));
     }
     [...on, ...off].forEach((id) => (this._card(id).hass = hass));
-    if (this._canHide) this._offerHiding();
+    this._offerEdit();
   }
 
-  /** Knopf zum Ausblenden. Beim Laden der Seite ist das Dashboard manchmal erst etwas später da. */
-  _offerHiding() {
+  /** Knopf zum Bearbeiten. Beim Laden der Seite ist das Dashboard manchmal erst etwas später da. */
+  _offerEdit() {
     if (this._offered || this._tries > 5) return;
     this._tries++;
-    if (!this._savePlan(this._config)) return;
+    if (!savePlan(this._hass, this._config, this._config)) return;
     this._offered = true;
-    const b = h("button", "pill", ico("mdi:eye-off-outline"), txt("span", "", "Ausblenden"));
-    b.addEventListener("click", () => this._startHiding());
-    this._first.append(b);
+    this._first.append(editPill("Bearbeiten", () => this._edit()));
   }
 
-  /** Neue Fassung des Dashboards mit dieser Liste als next, oder undefined, wenn sie dort nicht zu finden ist. */
-  _savePlan(next) {
-    const lovelace = openDashboard(this._hass);
-    if (!lovelace) return undefined;
-    const found = { count: 0 };
-    const config = swapCard(lovelace.rawConfig || lovelace.config, this._config, next, found);
-    return found.count ? { lovelace, config } : undefined;
-  }
-
-  _startHiding() {
-    this._hiding = true;
+  _edit() {
+    this._editing = true;
     const hass = this._hass;
     const c = this._config;
-    const gone = new Set(list(c.exclude));
-    const text = txt("span", "", "");
-    const say = () => setText(text, "Tippe auf Lichter, die weg sollen.");
-    say();
-    const cancel = txt("button", "pill", "Abbrechen");
-    const ok = txt("button", "pill ok", "Speichern");
+    const items = c.items || {};
+    const rows = membersOf(hass, this._kind, { area: c.area, include: c.include })
+      .map((id) => ({ id, original: entityName(hass, id), name: (items[id] || {}).name, out: list(c.exclude).includes(id) }))
+      .sort((a, b) => (a.name || a.original).localeCompare(b.name || b.original));
+    // Was es gerade nicht gibt, bleibt trotzdem ausgeblendet.
+    const lost = list(c.exclude).filter((id) => !rows.some((x) => x.id === id));
     const leave = () => {
-      this._hiding = false;
+      this._editing = false;
       this._key = undefined;
       this.hass = this._hass;
     };
-    cancel.addEventListener("click", leave);
-    ok.addEventListener("click", async () => {
-      const { exclude, ...rest } = c;
-      const next = gone.size ? { ...c, exclude: [...gone] } : rest;
-      if (JSON.stringify([...gone].sort()) === JSON.stringify([...list(exclude)].sort())) return leave();
-      ok.disabled = cancel.disabled = true;
-      setText(text, "Wird gespeichert …");
-      try {
-        const plan = this._savePlan(next);
-        if (!plan) throw new Error("Liste im Dashboard nicht gefunden");
-        await plan.lovelace.saveConfig(plan.config);
-        this._hiding = false;
-        this.setConfig(next);
-      } catch (err) {
-        console.error("tafel-card:", err);
-        setText(text, "Speichern hat nicht geklappt. Lade die Seite neu und versuch es noch einmal.");
-        ok.disabled = cancel.disabled = false;
-      }
-    });
-    const rows = membersOf(hass, this._kind, { area: c.area, include: c.include })
-      .sort((a, b) => entityName(hass, a).localeCompare(entityName(hass, b)))
-      .map((id) => {
-        const note = txt("small", "", "Ausgeblendet");
-        const label = txt("span", "", entityName(hass, id));
-        label.append(note);
-        const eye = ico("mdi:eye");
-        const row = h("button", "lamp wide", label, eye);
-        const draw = () => {
-          const out = gone.has(id);
-          row.classList.toggle("gone", out);
-          row.setAttribute("aria-pressed", String(!out));
-          note.hidden = !out;
-          setIcon(eye, out ? "mdi:eye-off" : "mdi:eye");
-        };
-        row.addEventListener("click", () => {
-          if (!gone.delete(id)) gone.add(id);
-          say();
-          draw();
-        });
-        draw();
-        return row;
-      });
-    const style = this.shadowRoot.querySelector("style");
-    this.shadowRoot.replaceChildren(style, h("div", "wide bar", text, cancel, ok), ...rows);
+    const save = async (names, gone) => {
+      const next = withHidden(withNames(c, names), [...lost, ...gone]);
+      await saveCard(this._hass, c, next);
+      this.setConfig(next);
+    };
+    this.shadowRoot.replaceChildren(this.shadowRoot.querySelector("style"), ...editList({ rows, hide: true, leave, save }));
   }
 }
 
@@ -1796,10 +1865,6 @@ class TafelLichter extends TafelListe {
     return "lights";
   }
 
-  get _canHide() {
-    return true;
-  }
-
   _heads(on) {
     return [["mdi:lightbulb-on", on ? "Eingeschaltete Lichter" : "Kein Licht an"], ["mdi:lightbulb-off-outline", "Ausgeschaltete Lichter"]];
   }
@@ -1807,7 +1872,7 @@ class TafelLichter extends TafelListe {
   _cardConfig(id) {
     const c = this._config;
     const { color, ...card } = suggestCard(this._hass, id, true);
-    return { ...card, ...(c.style === "solid" ? { color } : {}), secondary: showsSince(c) ? "last_changed" : "none", slider: true };
+    return { ...card, ...(c.style === "solid" ? { color } : {}), secondary: showsSince(c) ? "last_changed" : "none", slider: true, ...((c.items || {})[id] || {}) };
   }
 }
 
@@ -1930,7 +1995,7 @@ function heatRooms(hass, cfg = {}) {
 const HEAT_STYLE = `
   .all { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
   .facts { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; padding: 2px 6px; color: var(--primary-text-color, #15181c); font-family: var(--ha-font-family-body, Roboto, sans-serif); }
-  .facts b { font-size: 17px; font-weight: 500; } .facts span { font-size: 14px; opacity: .8; }
+  .facts > .pill { align-self: center; margin-left: auto; } .facts b { font-size: 17px; font-weight: 500; } .facts span { font-size: 14px; opacity: .8; }
   .modes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   .mode { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 60px; padding: 6px 2px; border-radius: 18px; font-size: 13px; overflow: hidden; font-family: var(--ha-font-family-body, Roboto, sans-serif);
     color: var(--primary-text-color, #15181c); background: color-mix(in srgb, var(--card-background-color, #fff) 45%, transparent); border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 22%, transparent); }
@@ -1970,8 +2035,9 @@ class TafelHeizung extends HTMLElement {
     this.toggleAttribute("glass", this._config.style !== "solid");
     this.style.setProperty("--s", sizeOf(this._config.size));
     const style = document.createElement("style");
-    style.textContent = STYLE + HEAT_STYLE;
+    style.textContent = STYLE + HEAT_STYLE + EDIT_STYLE;
     this._box = h("div", "all");
+    this._editing = false;
     this._shape = undefined;
     this.shadowRoot.replaceChildren(style, this._box);
     this._update();
@@ -2088,8 +2154,9 @@ class TafelHeizung extends HTMLElement {
       row.el.style.setProperty("--chip", color || "");
       row.el.style.setProperty("--chip-text", color ? "#fff" : "");
     } else Object.assign(row.el.style, { backgroundColor: color || "#455a64", color: "#fff" });
-    setIcon(row.icon, (c.entity && c.icon) || x.icon);
-    const name = (c.entity && c.name) || x.name;
+    const own = (c.items || {})[x.id] || {};
+    setIcon(row.icon, (c.entity && c.icon) || own.icon || x.icon);
+    const name = (c.entity && c.name) || own.name || x.name;
     setText(row.name, name);
     setText(row.sub, [degrees(x.temp), c.entity && typeof x.humidity === "number" && `${Math.round(x.humidity)} %`, x.text].filter(Boolean).join(", "));
     const want = this._want[x.id];
@@ -2133,8 +2200,27 @@ class TafelHeizung extends HTMLElement {
     }
   }
 
+  _edit() {
+    this._editing = true;
+    const c = this._config;
+    const items = c.items || {};
+    const rows = heatRooms(this._hass, { area: c.area }).map((x) => ({ id: x.id, original: x.name, name: (items[x.id] || {}).name, out: list(c.exclude).includes(x.id) }));
+    const lost = list(c.exclude).filter((id) => !rows.some((x) => x.id === id));
+    const leave = () => {
+      this._editing = false;
+      this._shape = undefined;
+      this._update();
+    };
+    const save = async (names, gone) => {
+      const next = withHidden(withNames(c, names), [...lost, ...gone]);
+      await saveCard(this._hass, c, next);
+      this.setConfig(next);
+    };
+    this._box.replaceChildren(...editList({ rows, hide: true, leave, save }));
+  }
+
   _update() {
-    if (!this._config || !this._hass || !this._box) return;
+    if (!this._config || !this._hass || !this._box || this._editing) return;
     const c = this._config;
     const full = heat.data;
     const loading = full === undefined;
@@ -2157,10 +2243,19 @@ class TafelHeizung extends HTMLElement {
       const none = h("p", "none");
       none.textContent = loading ? "Lädt …" : full === false ? "Raumheizung ist gerade nicht erreichbar." : single ? "Diese Heizung gibt es nicht mehr." : "Noch keine Heizung gefunden.";
       this._box.replaceChildren(
-        ...(single || !rooms.length ? [] : [h("div", "facts", title, this._facts)]),
+        ...(single || !rooms.length ? [] : [(this._head = h("div", "facts", title, this._facts))]),
         ...(modes && rooms.length ? [h("div", "modes", ...this._modes)] : []),
         ...(rooms.length ? [...this._rows.values()].map((row) => row.el) : [none])
       );
+      this._offered = single || !rooms.length;
+      this._tries = 0;
+    }
+    if (!this._offered && this._tries < 6) {
+      this._tries++;
+      if (savePlan(this._hass, c, c)) {
+        this._offered = true;
+        this._head.append(editPill("Bearbeiten", () => this._edit()));
+      }
     }
     const open = rooms.filter((x) => x.open).length;
     this._facts.textContent = [full && typeof full.outdoor === "number" && `Außen ${degrees(full.outdoor)}`, `${rooms.filter((x) => x.heating).length} von ${rooms.length} heizen`, open && `Fenster offen: ${open}`].filter(Boolean).join(", ");
@@ -2814,7 +2909,10 @@ const batterySensor = (hass) => {
   const id = Object.keys(hass.states).find((x) => x.startsWith("sensor.") && Array.isArray(hass.states[x].attributes.batteries) && ((hass.entities || {})[x] || {}).platform === "batterien");
   return id && hass.states[id];
 };
-function emptyBatteries(hass) {
+/** Batterie mit eigenem Namen und Symbol. own = items der Meldung. */
+const renamed = (b, own) => ({ ...b, original: b.name, name: (own[b.entity_id] || {}).name || b.name, icon: (own[b.entity_id] || {}).icon });
+
+function emptyBatteries(hass, own = {}) {
   const st = batterySensor(hass);
   if (!st) return { rows: [], shopping: {} };
   const level = (b) => {
@@ -2825,7 +2923,7 @@ function emptyBatteries(hass) {
   const pool = st.attributes.batteries.filter((b) => !b.hidden).sort((a, b) => level(a) - level(b));
   const rows = list(st.attributes.devices).map((name) => {
     const i = pool.findIndex((b) => b.name === name);
-    return i < 0 ? { name } : pool.splice(i, 1)[0];
+    return i < 0 ? { name } : renamed(pool.splice(i, 1)[0], own);
   });
   return { rows, shopping: st.attributes.shopping || {} };
 }
@@ -3057,6 +3155,26 @@ class TafelMeldungen extends HTMLElement {
 
   /* --- Meldungen --- */
 
+  /** Eigene Namen gelten für leere Batterien und stille Sensoren zusammen, es sind dieselben Geräte. */
+  _own() {
+    return Object.assign({}, ...this._items.filter((i) => ["batteries", "silent"].includes(i.type)).map((i) => i.items || {}));
+  }
+
+  /** Knopf „Bearbeiten“ über der Liste im Pop-up. */
+  _namesCard(x, rows) {
+    const ids = rows.filter((b) => b.entity_id).map((b) => b.entity_id);
+    return ids.length && !this.preview && savePlan(this._hass, this._config, this._config) ? [{ type: "custom:tafel-namen", ids, item: this._config.items.indexOf(x) }] : [];
+  }
+
+  async _saveNames(item, names) {
+    const c = this._config;
+    const clear = new Map([...names.keys()].map((id) => [id, ""]));
+    const items = c.items.map((x, i) => (i === item ? withNames(x, names) : x && ["batteries", "silent"].includes(x.type) ? withNames(x, clear) : x));
+    const next = { ...c, items };
+    await saveCard(this._hass, c, next);
+    this.setConfig(next);
+  }
+
   _notice(x) {
     const hass = this._hass;
     const now = Date.now();
@@ -3106,14 +3224,15 @@ class TafelMeldungen extends HTMLElement {
     }
 
     if (x.type === "batteries") {
-      const { rows, shopping } = emptyBatteries(hass);
+      const { rows, shopping } = emptyBatteries(hass, this._own());
       if (!rows.length) return undefined;
       const unknown = rows.filter((b) => !b.type).length;
       const buy = Object.entries(shopping).map(([type, n]) => `${n}× ${type}`).join(", ");
       const types = buy && unknown ? `${buy}, ${unknown} unbekannt` : buy || "Typ unbekannt";
       const one = rows.length === 1;
       return { ...base, count: rows.length, short: one ? "Leer" : `${rows.length} leer`, name: one ? rows[0].name : `${rows.length} Batterien leer`, sub: one ? `Batterie leer${batteryText(rows[0]) ? `: ${batteryText(rows[0])}` : ""}` : types, open: () => [
-        ...rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: "mdi:battery-alert", color: base.color, name: b.name, secondary: { text: batteryText(b) || "Typ unbekannt" },
+        ...this._namesCard(x, rows),
+        ...rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: b.icon || "mdi:battery-alert", color: base.color, name: b.name, secondary: { text: batteryText(b) || "Typ unbekannt" },
           ...(b.entity_id && !b.entity_id.startsWith("binary_sensor.") ? { value: { entity: b.entity_id } } : {}), tap_action: b.entity_id ? { action: "more-info", entity: b.entity_id } : { action: "none" } })),
         ...(buy ? [{ type: "custom:tafel-card", style: "glass", icon: "mdi:cart", name: "Einkaufen", secondary: { text: buy }, tap_action: { action: "none" } }] : []),
       ] };
@@ -3139,12 +3258,12 @@ class TafelMeldungen extends HTMLElement {
 
     if (x.type === "silent") {
       const limit = (Number(x.hours) || 24) * HOUR;
-      const rows = watchedSensors(hass).filter((b) => !list(x.exclude).includes(b.entity_id)).map((b) => ({ ...b, since: silentSince(hass, b) })).filter((b) => b.since && now - b.since >= limit && (!this._asked || this._asked.has(b.entity_id) || !this._doubt(b)))
+      const rows = watchedSensors(hass).filter((b) => !list(x.exclude).includes(b.entity_id)).map((b) => ({ ...renamed(b, this._own()), since: silentSince(hass, b) })).filter((b) => b.since && now - b.since >= limit && (!this._asked || this._asked.has(b.entity_id) || !this._doubt(b)))
         .sort((a, b) => a.since - b.since);
       if (!rows.length) return undefined;
       const one = rows.length === 1;
       return { ...base, count: rows.length, short: one ? "Still" : `${rows.length} still`, name: one ? rows[0].name : `${rows.length} Sensoren melden sich nicht`, sub: one ? `Meldet sich seit ${spanText(now - rows[0].since)} nicht` : rows.map((b) => b.name).join(", "), open: () =>
-        rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: "mdi:access-point-off", color: base.color, name: b.name, secondary: { text: `Letzte Meldung vor ${spanText(Date.now() - b.since)}` }, tap_action: { action: "more-info", entity: b.entity_id } })) };
+        [...this._namesCard(x, rows), ...rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: b.icon || "mdi:access-point-off", color: base.color, name: b.name, secondary: { text: `Letzte Meldung vor ${spanText(Date.now() - b.since)}` }, tap_action: { action: "more-info", entity: b.entity_id } }))] };
     }
 
     if (!st || OFFLINE.includes(st.state)) return undefined;
@@ -3291,6 +3410,41 @@ class TafelMeldungen extends HTMLElement {
     else card.style.color = "var(--primary-text-color, #15181c)";
     bindPress(main, () => this._tap(n, card), () => n.tap && !this.preview && fire(this, "hass-more-info", { entityId: n.tap }));
     return card;
+  }
+}
+
+/** Umbenennen im Pop-up einer Meldung. Während des Bearbeitens treten die anderen Karten zurück. */
+class TafelNamen extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    this._show();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+  }
+
+  getCardSize() {
+    return 1;
+  }
+
+  _show(on) {
+    const style = document.createElement("style");
+    style.textContent = `:host { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); } .start { display: flex; justify-content: flex-end; }${EDIT_STYLE}`;
+    const popup = closestDeep(this, "tafel-popup");
+    if (popup) popup._body.classList.toggle("naming", !!on);
+    if (!on) return this.shadowRoot.replaceChildren(style, h("div", "start", editPill("Bearbeiten", () => this._show(true))));
+    const { ids, item } = this._config;
+    const host = popup._host;
+    const own = host._own();
+    const all = (batterySensor(this._hass) || { attributes: { batteries: [] } }).attributes.batteries;
+    const rows = ids.map((id) => ({ id, original: (all.find((b) => b.entity_id === id) || { name: id }).name, name: (own[id] || {}).name }));
+    const save = async (names) => {
+      await host._saveNames(item, names);
+      popup.close();
+    };
+    this.shadowRoot.replaceChildren(style, ...editList({ rows, leave: () => this._show(false), save }));
   }
 }
 
@@ -5027,7 +5181,7 @@ const EDITOR_STYLE = `
   .sep { display: flex; align-items: center; gap: 6px; width: 100%; --mdc-icon-size: 18px; } .sep em { font-size: 13px; font-weight: 500; }
   .sep u { flex: 1; height: 3px; border-radius: 2px; background: var(--secondary-text-color); opacity: .4; }
   .deg { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 18px; background: var(--card-background-color, #fff); border: 1px solid var(--divider-color); --mdc-icon-size: 16px; } .deg em { font-size: 14px; font-weight: 500; }
-  .member { display: flex; align-items: center; } .member .check { flex: 1; min-width: 0; overflow-wrap: anywhere; } .member input { flex: none; } .who b { display: block; font-weight: 500; } .who small { display: block; font-size: 13px; color: var(--secondary-text-color, #555); }
+  .member { display: flex; align-items: center; } .member > .row { flex: 1; min-width: 0; } .member .check { flex: 1; min-width: 0; overflow-wrap: anywhere; } .member input { flex: none; } .who b { display: block; font-weight: 500; } .who small { display: block; font-size: 13px; color: var(--secondary-text-color, #555); }
   .knob { width: 74px; height: 28px; border-radius: 14px; background: linear-gradient(90deg, ${YELLOW} 65%, color-mix(in srgb, ${YELLOW} 35%, transparent) 65%); }
   .order { display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 6px 4px 6px 10px; margin-bottom: 6px; border-radius: 14px; background: var(--secondary-background-color); user-select: none; -webkit-user-select: none; }
   .order span { flex: 1; min-width: 0; margin-left: 10px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
@@ -5576,12 +5730,14 @@ class TafelEditor extends HTMLElement {
           const area = (hass.areas || {})[areaOf(hass, id)];
           const name = entityName(hass, id);
           const label = area && !name.toLowerCase().includes(area.name.toLowerCase()) ? `${name} (${area.name})` : name;
+          const own = ((c.items || {})[id] || {}).name;
+          const shown = own ? `${own} (${name})` : label;
           const change = (on) => {
             const now = list(this._get([...path, "exclude"]));
             save(on ? now.filter((x) => x !== id) : [...now, id]);
           };
-          if (kind === "lights") return this._eyeRow(id, label, !out.includes(id), change);
-          const box = this._check(label, !out.includes(id), change);
+          if (kind === "lights") return h("div", "member", this._eyeRow(id, shown, !out.includes(id), change), this._renameButton(path, id, name));
+          const box = this._check(shown, !out.includes(id), change);
           if (kind !== "windows") return box;
           const more = h("button", "icon", ico("mdi:tune"));
           more.setAttribute("aria-label", `${name} einstellen`);
@@ -5601,6 +5757,14 @@ class TafelEditor extends HTMLElement {
             }), { end: "" }),
       ],
     };
+  }
+
+  /** Stift neben einem Gerät der Liste: eigener Name und eigenes Symbol. */
+  _renameButton(path, id, name) {
+    const b = h("button", "icon", ico("mdi:pencil"));
+    b.setAttribute("aria-label", `${name} umbenennen`);
+    b.addEventListener("click", () => this._go("name", { path: [...path, "items", id] }));
+    return b;
   }
 
   _page_lights({ path }) {
@@ -5688,16 +5852,16 @@ class TafelEditor extends HTMLElement {
         heat.data && txt("p", "hint", "Bedient deine Raumheizung. Zeitpläne und Regeln stellst du weiter dort ein."),
         heat.data === null && txt("p", "hint", "Zeigt die Thermostate aus Home Assistant. Zeitplan und Betriebsart gibt es mit der Integration Raumheizung."),
         this._segment([["all", "Alle Räume"], ["one", "Ein Raum"]], one ? "one" : "all", (v) => {
-          const { entity, name, icon, exclude, ...rest } = this._get(path);
+          const { entity, name, icon, exclude, items, ...rest } = this._get(path);
           this._set(path, v === "one" && all.length ? { ...rest, entity: all[0].id } : rest);
         }),
         ...(one
           ? [txt("h3", "", "Welcher Raum?"), ...all.map((x) => this._row(x.icon, x.name, `${degrees(x.temp)}, ${x.text}`, () => put("entity")(x.id), { cls: x.id === c.entity ? "on" : "", end: x.id === c.entity ? "mdi:check-circle" : "mdi:circle-outline" })),
               this._form(NAME_SCHEMA, c, (v) => this._set(path, v, false))]
-          : [txt("h3", "", "Welche Räume?"), ...all.map((x) => this._check(x.name, !list(c.exclude).includes(x.id), (on) => {
+          : [txt("h3", "", "Welche Räume?"), ...all.map((x) => h("div", "member", this._check(((c.items || {})[x.id] || {}).name || x.name, !list(c.exclude).includes(x.id), (on) => {
               const next = on ? list(this._get([...path, "exclude"])).filter((id) => id !== x.id) : [...list(this._get([...path, "exclude"])), x.id];
               this._set([...path, "exclude"], next.length ? next : undefined, false);
-            }))]),
+            }), this._renameButton(path, x.id, x.name)))]),
         !all.length && heat.data !== undefined && txt("p", "note", "Keine Heizung gefunden."),
         ...(heat.data
           ? [txt("h3", "", "Anzeigen"),
@@ -5857,6 +6021,11 @@ class TafelEditor extends HTMLElement {
       ],
       batteries: () => [
         txt("p", "hint", batterySensor(hass) ? "Kommt aus deiner Erweiterung Batterien. Was als leer gilt und welche Geräte zählen, stellst du dort ein." : "Dafür brauchst du die Erweiterung Batterien. Sobald sie installiert ist, geht es von selbst."),
+        batterySensor(hass) && txt("h3", "", "Namen ändern"),
+        ...(batterySensor(hass) ? batterySensor(hass).attributes.batteries : []).filter((b) => !b.hidden && b.entity_id).map((b) => {
+          const own = ((x.items || {})[b.entity_id] || {}).name;
+          return this._row("mdi:battery", own || b.name, own ? `Eigentlich: ${b.name}` : "", () => this._go("name", { path: [...path, "items", b.entity_id] }), { end: "mdi:pencil" });
+        }),
       ],
       dwd: () => {
         const regions = [...new Map(dwdSensors(hass).map((s) => [String(s.attributes.region_id), s.attributes.region_name])).entries()];
@@ -7564,6 +7733,7 @@ define("tafel-heizung", TafelHeizung);
 define("tafel-heizung-editor", TafelHeizungEditor);
 define("tafel-meldungen", TafelMeldungen);
 define("tafel-meldungen-editor", TafelMeldungenEditor);
+define("tafel-namen", TafelNamen);
 define("tafel-person", TafelPerson);
 define("tafel-kalender", TafelKalender);
 define("tafel-termin", TafelTermin);

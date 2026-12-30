@@ -175,9 +175,11 @@ Antippen öffnet das Fenster. Hat der Button schon eine `tap_action`, öffnet es
 
 Alle Lichter mit Regler, die eingeschalteten oben. Neue Lichter kommen von selbst dazu.
 
-![Lichter ausblenden](bilder/ausblenden.png)
+![Listen bearbeiten](bilder/bearbeiten.png)
 
-Über **Ausblenden** oben in der Liste wählst du direkt, welche Lichter fehlen sollen. Das gilt dann auf allen Geräten. Den Knopf sehen nur Administratoren, und nur bei Dashboards, die sich in der Oberfläche bearbeiten lassen. Steht dieselbe Liste mehrfach im Dashboard, ändern sich alle gleich eingestellten.
+Über **Bearbeiten** oben in der Liste blendest du Lichter aus (Auge) und gibst ihnen eigene Namen (Stift). Beides gilt nur in der Karte, dort aber auf allen Geräten. Den Knopf gibt es auch bei Fenstern, Heizung und in den Meldungen zu Batterien und stillen Sensoren (dort nur Namen). Ihn sehen nur Administratoren, und nur bei Dashboards, die sich in der Oberfläche bearbeiten lassen. Steht dieselbe Liste mehrfach im Dashboard, ändern sich alle gleich eingestellten.
+
+Im YAML stehen die Namen unter `items`, zum Beispiel `items: { light.kueche: { name: Herd } }`.
 
 | Option | Bedeutung |
 |---|---|
