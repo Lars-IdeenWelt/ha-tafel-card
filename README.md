@@ -268,19 +268,22 @@ items:
 
 Ein Button, der leuchtet, wenn heute noch etwas ansteht. Antippen öffnet den Kalender, auf Computer und Tablet über drei Viertel des Bildschirms. Tag antippen, „Arzt“, „Augenarzt“, Person auswählen, speichern.
 
-Die Karte zeigt alle Kalender aus Home Assistant. Lege für jede Person einen *Lokalen Kalender* an, das geht direkt im Editor. Dort kannst du auch ICS-Links hinzufügen, z. B. für Müll oder Ferien. Diese Kalender sind nur zum Lesen, und Home Assistant lädt sie einmal am Tag neu. Bei Google-Kalendern kannst du eintragen und löschen, aber nicht ändern.
+Die Karte zeigt alle Kalender aus Home Assistant. Ein *Lokaler Kalender* reicht für alle, den kannst du direkt im Editor anlegen. Beim Eintragen wählst du, für wen der Termin ist. Der Name steht dann vorne im Termin, z. B. „Lisa: Augenarzt“, und bestimmt die Farbe. Dort kannst du auch ICS-Links hinzufügen, z. B. für Müll oder Ferien. Diese Kalender sind nur zum Lesen, und Home Assistant lädt sie einmal am Tag neu. Bei Google-Kalendern kannst du eintragen und löschen, aber nicht ändern.
 
 ```yaml
 type: custom:tafel-kalender
 exclude: [calendar.feiertage]
-colors:
-  calendar.lisa: "#6a1b9a"
+persons:
+  - name: Lisa
+    color: "#6a1b9a"
+  - name: Tom
 ```
 
 | Option | Bedeutung |
 |---|---|
 | `view` | Ohne Angabe ein Button. `month` oder `list` zeigt den Kalender direkt |
 | `exclude`, `colors` | Kalender ausblenden, Farbe je Kalender |
+| `persons` | Für wen Termine sein können, mit `name` und `color`. Ohne Angabe die Personen aus Home Assistant, wenn es mindestens zwei sind |
 | `today_color`, `color` | Farbe des Buttons, wenn heute etwas ansteht (Standard Orange), und sonst |
 | `start` | `list`: Das Fenster öffnet mit der Liste statt mit dem Monat |
 | `popup_size` | `normal`: kleineres Fenster |

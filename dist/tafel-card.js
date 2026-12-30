@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.12.0";
+const VERSION = "0.12.1";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -3313,6 +3313,21 @@ const calendarBus = new EventTarget();
 const calendarsOf = (hass, c = {}) =>
   Object.keys(hass.states).filter((id) => id.startsWith("calendar.") && !((hass.entities || {})[id] || {}).hidden && !list(c.exclude).includes(id)).sort();
 const calendarColor = (hass, c, id) => (c.colors || {})[id] || CALENDAR_COLORS[Math.max(0, calendarsOf(hass).indexOf(id)) % CALENDAR_COLORS.length];
+const PEOPLE_COLORS = [BLUE, "#6a1b9a", "#00796b", RED, "#455a64", GREEN];
+/** Für wen ein Termin sein kann. Ohne Angabe die Personen aus Home Assistant, wenn es mehrere gibt. */
+function peopleOf(hass, c) {
+  let all = c.persons;
+  if (!Array.isArray(all)) {
+    all = Object.keys(hass.states).filter((id) => id.startsWith("person.") && !((hass.entities || {})[id] || {}).hidden).sort().map((id) => ({ name: entityName(hass, id).split(" ")[0] }));
+    if (all.length < 2) all = [];
+  }
+  return all.filter((x, i) => x && x.name && all.findIndex((y) => y && y.name === x.name) === i).map((x, i) => ({ name: String(x.name), color: x.color || PEOPLE_COLORS[i % PEOPLE_COLORS.length] }));
+}
+/** Die Person steht vorne im Namen, „Lisa: Augenarzt“. So ist sie auch im normalen Kalender zu sehen. */
+function splitTitle(hass, c, title) {
+  const person = peopleOf(hass, c).find((x) => title.toLowerCase().startsWith(`${x.name.toLowerCase()}: `));
+  return person ? { person, text: title.slice(person.name.length + 2).trim() } : { text: title };
+}
 const calendarCan = (hass, id, what) => !!(((hass.states[id] || { attributes: {} }).attributes.supported_features || 0) & CAN[what]);
 
 const dayStart = (d, add = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + add);
@@ -3508,7 +3523,7 @@ class TafelKalender extends TafelBase {
     if (this._button) return this._drawButton();
     // Nur neu zeichnen, wenn sich etwas geändert hat, sonst springt die Liste beim Scrollen.
     const c = this._config;
-    const key = JSON.stringify([this._events, this._failed, this._view, this._day, this._month, dayKey(new Date()), [...this._entities].map((id) => [id, entityName(this._hass, id), this._hass.states[id].attributes.supported_features]), c.colors, c.quick, c.days]);
+    const key = JSON.stringify([this._events, this._failed, this._view, this._day, this._month, dayKey(new Date()), [...this._entities].map((id) => [id, entityName(this._hass, id), this._hass.states[id].attributes.supported_features]), c.colors, c.quick, c.days, peopleOf(this._hass, c)]);
     if (key === this._drawn) return;
     this._drawn = key;
     const parts = this._view === "list" ? this._drawList() : this._drawMonth();
@@ -3549,9 +3564,9 @@ class TafelKalender extends TafelBase {
 
   _open() {
     if (this.preview) return;
-    const { exclude, colors, quick, days, start, name, icon, popup_size } = this._config;
+    const { exclude, colors, quick, persons, days, start, name, icon, popup_size } = this._config;
     this._popup = TafelPopup.open(this, {
-      config: { style: "glass", big: popup_size !== "normal", cards: [{ type: CALENDAR, view: start === "list" ? "list" : "month", bare: true, exclude, colors, quick, days }] },
+      config: { style: "glass", big: popup_size !== "normal", cards: [{ type: CALENDAR, view: start === "list" ? "list" : "month", bare: true, exclude, colors, quick, persons, days }] },
       source: this._card,
       title: name || "Kalender",
       icon: icon || "mdi:calendar",
@@ -3588,9 +3603,10 @@ class TafelKalender extends TafelBase {
   }
 
   _row(e, day) {
-    const el = h("button", "ev press", h("i"), h("span", "", txt("b", "", e.title), txt("small", "", [timeText(this._hass, e, day), this._entities.size > 1 && entityName(this._hass, e.cal), e.loc].filter(Boolean).join(", "))));
+    const { person, text } = splitTitle(this._hass, this._config, e.title);
+    const el = h("button", "ev press", h("i"), h("span", "", txt("b", "", text), txt("small", "", [timeText(this._hass, e, day), person ? person.name : this._entities.size > 1 && entityName(this._hass, e.cal), e.loc].filter(Boolean).join(", "))));
     if (!calendarCan(this._hass, e.cal, "update") && !calendarCan(this._hass, e.cal, "remove")) el.append(ico("mdi:lock-outline"));
-    el.style.setProperty("--c", cssColor(calendarColor(this._hass, this._config, e.cal)));
+    el.style.setProperty("--c", cssColor(person ? person.color : calendarColor(this._hass, this._config, e.cal)));
     el.classList.toggle("past", e.end < new Date());
     el.addEventListener("click", () => this._form(el, { event: e }));
     return el;
@@ -3633,13 +3649,14 @@ class TafelKalender extends TafelBase {
       const d = dayStart(from, i);
       const found = onDay(events, d);
       const paint = (el, e) => {
-        const color = calendarColor(hass, this._config, e.cal);
+        const { person } = splitTitle(hass, this._config, e.title);
+        const color = person ? person.color : calendarColor(hass, this._config, e.cal);
         el.style.setProperty("--c", cssColor(color));
         el.style.setProperty("--t", textOn(color, this));
         return el;
       };
       const shown = found.length > room ? found.slice(0, Math.max(1, room - 1)) : found;
-      const names = h("span", "names", ...shown.map((e) => paint(txt("em", "", e.title), e)), shown.length < found.length && txt("small", "", `+${found.length - shown.length} mehr`));
+      const names = h("span", "names", ...shown.map((e) => paint(txt("em", "", splitTitle(hass, this._config, e.title).text), e)), shown.length < found.length && txt("small", "", `+${found.length - shown.length} mehr`));
       const el = h("button", "day press", txt("span", "no", String(d.getDate())), h("span", "dots", ...found.slice(0, 3).map((e) => paint(h("i"), e))), names);
       el.classList.toggle("out", d.getMonth() !== this._month.getMonth());
       el.classList.toggle("now", dayKey(d) === dayKey(new Date()));
@@ -3665,10 +3682,10 @@ class TafelKalender extends TafelBase {
 
   _form(source, what) {
     if (this.preview) return;
-    const { exclude, colors, quick } = this._config;
+    const { exclude, colors, quick, persons } = this._config;
     const own = what.event && (calendarCan(this._hass, what.event.cal, "update") || calendarCan(this._hass, what.event.cal, "remove"));
     this._popup = TafelPopup.open(this, {
-      config: { style: "glass", width: 540, cards: [{ type: "custom:tafel-termin", exclude, colors, quick, ...what }] },
+      config: { style: "glass", width: 540, cards: [{ type: "custom:tafel-termin", exclude, colors, quick, persons, ...what }] },
       source,
       title: what.event ? (own ? "Termin ändern" : "Termin") : "Neuer Termin",
       icon: what.event && !own ? "mdi:calendar-lock" : "mdi:calendar-edit",
@@ -3714,14 +3731,15 @@ class TafelTermin extends HTMLElement {
     this.shadowRoot.replaceChildren(style, this._box);
     if (event) {
       this._can = { update: calendarCan(this._hass, event.cal, "update") && !!event.uid, remove: calendarCan(this._hass, event.cal, "remove") && !!event.uid };
-      this._s = { ...event, scope: "one" };
+      const { person, text } = splitTitle(this._hass, this._config, event.title);
+      this._s = { ...event, title: text, who: person ? person.name : "", scope: "one" };
       if (!this._can.update) return this._show();
     } else {
       this._can = { update: true, remove: false };
       const now = new Date();
       const start = new Date(day);
       start.setHours(dayKey(day) === dayKey(now) ? Math.min(22, now.getHours() + 1) : 9);
-      this._s = { title: "", allDay: false, start, end: new Date(+start + HOUR), rrule: "", desc: "", loc: "", cal: this._who() };
+      this._s = { title: "", allDay: false, start, end: new Date(+start + HOUR), rrule: "", desc: "", loc: "", cal: this._calendars()[0], who: this._who() };
     }
     this._edit();
     const q = this._quick().find((x) => x.name === pick);
@@ -3736,17 +3754,18 @@ class TafelTermin extends HTMLElement {
     return calendarsOf(this._hass, this._config).filter((id) => calendarCan(this._hass, id, "create"));
   }
 
-  /** Vorschlag: wer zuletzt gewählt war, sonst der Kalender mit dem Namen des Benutzers. */
+  /** Vorschlag: wer zuletzt gewählt war, sonst wer gerade angemeldet ist. */
   _who() {
-    const ids = this._calendars();
+    const names = peopleOf(this._hass, this._config).map((x) => x.name);
     let last;
     try {
       last = localStorage.getItem("tafel-kalender-wer");
     } catch (e) {
       // Ohne Speicher gibt es eben keinen Vorschlag.
     }
+    if (last === "" || names.includes(last)) return last;
     const me = String((this._hass.user || {}).name || "").toLowerCase().split(" ")[0];
-    return ids.includes(last) ? last : ids.find((id) => me && entityName(this._hass, id).toLowerCase().includes(me)) || ids[0];
+    return names.find((x) => me && x.toLowerCase() === me) || "";
   }
 
   _chips(items, current, pick) {
@@ -3788,10 +3807,13 @@ class TafelTermin extends HTMLElement {
     const isNew = !c.event;
     const repeats = !isNew && !!s.rrule;
     const parts = [];
+    const people = peopleOf(hass, c);
+    if (people.length)
+      parts.push(txt("h4", "", "Für wen?"), this._chips([...people.map((x) => ({ value: x.name, label: x.name, color: x.color })), ...(people.length > 1 ? [{ value: "", label: people.length === 2 ? "Beide" : "Alle", icon: "mdi:account-group" }] : [])], s.who, (v) => (s.who = v)));
+    // Nur wer mehrere Kalender zum Eintragen hat, muss einen auswählen.
     const ids = this._calendars();
-    if (isNew || (!s.rid && !s.rrule && this._can.remove && ids.includes(s.cal)))
-      parts.push(txt("h4", "", "Für wen?"), this._chips(ids.map((id) => ({ value: id, label: entityName(hass, id), color: calendarColor(hass, c, id) })), s.cal, (id) => (s.cal = id)));
-    else parts.push(txt("h4", "", entityName(hass, s.cal)));
+    if (ids.length > 1 && (isNew || (!s.rid && !s.rrule && this._can.remove && ids.includes(s.cal))))
+      parts.push(txt("h4", "", "In welchen Kalender?"), this._chips(ids.map((id) => ({ value: id, label: entityName(hass, id), color: calendarColor(hass, c, id) })), s.cal, (id) => (s.cal = id)));
 
     parts.push(txt("h4", "", "Was?"));
     this._subs = h("div");
@@ -3872,7 +3894,7 @@ class TafelTermin extends HTMLElement {
     const e = this._s;
     const hass = this._hass;
     const day = e.start;
-    const box = h("div", "show", txt("b", "", e.title), txt("p", "", `${dayName(hass, day)}, ${timeText(hass, e, day)}`), txt("p", "", entityName(hass, e.cal)), e.loc && txt("p", "", e.loc), e.desc && txt("p", "", e.desc));
+    const box = h("div", "show", txt("b", "", e.title), txt("p", "", `${dayName(hass, day)}, ${timeText(hass, e, day)}`), txt("p", "", [e.who, entityName(hass, e.cal)].filter(Boolean).join(", ")), e.loc && txt("p", "", e.loc), e.desc && txt("p", "", e.desc));
     const why = txt("p", "none", this._can.remove ? "Ändern geht nur dort, wo der Kalender herkommt. Löschen kannst du hier." : "Dieser Kalender lässt sich hier nur lesen.");
     const scope = this._can.remove && e.rrule ? this._chips([{ value: "one", label: "Nur diesen" }, { value: "future", label: "Diesen und alle folgenden" }], e.scope, (v) => (e.scope = v)) : null;
     this._box.replaceChildren(...[box, why, scope, ...(this._can.remove ? this._foot() : [])].filter(Boolean));
@@ -3956,23 +3978,23 @@ class TafelTermin extends HTMLElement {
   _save() {
     const s = this._s;
     if (!s.title.trim()) return this._fail("Bitte noch sagen, was ansteht.");
-    if (!s.cal) return this._fail("Bitte noch auswählen, für wen.");
+    if (!s.cal) return this._fail("Es gibt noch keinen Kalender zum Eintragen.");
     if (s.end <= s.start) return this._fail("Das Ende muss nach dem Anfang liegen.");
     const event = this._config.event;
     const at = (d) => (s.allDay ? dayKey(d) : d.toISOString());
-    const data = { summary: s.title.trim(), dtstart: at(s.start), dtend: at(s.end), ...(s.desc.trim() ? { description: s.desc.trim() } : {}), ...(s.loc.trim() ? { location: s.loc.trim() } : {}) };
+    const data = { summary: `${s.who ? `${s.who}: ` : ""}${s.title.trim()}`, dtstart: at(s.start), dtend: at(s.end), ...(s.desc.trim() ? { description: s.desc.trim() } : {}), ...(s.loc.trim() ? { location: s.loc.trim() } : {}) };
     if (s.rrule && (!event || !event.rrule || s.scope === "future")) data.rrule = s.rrule;
     const create = () => this._hass.callWS({ type: "calendar/event/create", entity_id: s.cal, event: data });
     this._run(async () => {
       if (!event) {
         await create();
         try {
-          localStorage.setItem("tafel-kalender-wer", s.cal);
+          localStorage.setItem("tafel-kalender-wer", s.who);
         } catch (e) {
           // Der Vorschlag fürs nächste Mal ist nicht wichtig.
         }
       } else if (s.cal !== event.cal) {
-        // Für jemand anderen: dort eintragen, dann hier löschen. So geht bei einem Fehler nichts verloren.
+        // In einen anderen Kalender: dort eintragen, dann hier löschen. So geht bei einem Fehler nichts verloren.
         await create();
         await this._remove();
       } else await this._hass.callWS({ type: "calendar/event/update", entity_id: event.cal, uid: event.uid, ...this._which(), event: data });
@@ -5646,9 +5668,9 @@ class TafelEditor extends HTMLElement {
           more.addEventListener("click", () => this._go("calendarcolor", { path, id }));
           return h("div", "member", box, more);
         }),
-        txt("p", "hint", "Lege für jede Person einen eigenen Kalender an, dann kannst du beim Eintragen auswählen, für wen der Termin ist."),
-        this._row("mdi:account-plus", "Kalender anlegen", "Zum Beispiel für dich oder für die Familie", () => this._go("newcalendar", { path })),
+        this._row("mdi:calendar-plus", "Kalender anlegen", "Einer reicht für alle", () => this._go("newcalendar", { path })),
         this._row("mdi:link-plus", "ICS-Link hinzufügen", "Müll, Ferien, Verein. Nur zum Lesen", () => this._go("newcalendar", { path, ics: true })),
+        this._row("mdi:account-multiple", "Für wen?", peopleOf(hass, c).map((x) => x.name).join(", ") || "Noch niemand", () => this._go("people", { path })),
         this._row("mdi:stethoscope", "Schnellauswahl", list(c.quick || QUICK).map((q) => q.name).join(", "), () => this._go("quick", { path })),
         ...(button
           ? [
@@ -5694,7 +5716,7 @@ class TafelEditor extends HTMLElement {
       el.setAttribute("aria-label", label);
       return el;
     };
-    const name = field("Name", "text", ics ? "Name, z. B. Müll" : "Name, z. B. Lisa");
+    const name = field("Name", "text", ics ? "Name, z. B. Müll" : "Name, z. B. Familie");
     const url = field("Link", "url", "https://…");
     const oops = txt("p", "note", "");
     oops.hidden = true;
@@ -5744,6 +5766,51 @@ class TafelEditor extends HTMLElement {
         ics && url,
         oops,
         go,
+      ],
+    };
+  }
+
+  _page_people({ path }) {
+    const all = peopleOf(this._hass, this._get(path));
+    return {
+      title: "Für wen?",
+      content: [
+        txt("p", "hint", "Diese Namen stehen beim Eintragen zur Auswahl. Alle Termine kommen in denselben Kalender, jeder Name hat seine Farbe."),
+        ...all.map((x, i) => {
+          const row = this._row("mdi:account", x.name, "", () => this._go("human", { path, index: i }));
+          row.querySelector(".sym").style.cssText = `background:${cssColor(x.color)};color:${textOn(x.color, this)}`;
+          return row;
+        }),
+        this._row("mdi:plus", "Person hinzufügen", "", () => {
+          this._stack.push({ name: "human", path, index: all.length });
+          this._set([...path, "persons"], [...all, { name: "Name", color: PEOPLE_COLORS[all.length % PEOPLE_COLORS.length] }]);
+        }, { end: "" }),
+      ],
+    };
+  }
+
+  _page_human({ path, index }) {
+    const all = () => peopleOf(this._hass, this._get(path));
+    const x = all()[index] || {};
+    const save = (change, draw) => this._set([...path, "persons"], all().map((p, i) => (i === index ? { ...p, ...change } : p)), draw);
+    const name = h("input", "search");
+    name.value = x.name;
+    name.setAttribute("aria-label", "Name");
+    name.addEventListener("input", () => {
+      const v = name.value.replace(/:/g, "").trim();
+      if (v) save({ name: v }, false);
+    });
+    return {
+      title: "Person",
+      content: [
+        name,
+        txt("p", "hint", "Der Name steht vorne im Termin. Nach dem Umbenennen gehören alte Termine nicht mehr dazu."),
+        txt("h3", "", "Farbe"),
+        this._dots(x.color, (color) => save({ color })),
+        this._delete("Person entfernen", () => {
+          this._stack.pop();
+          this._set([...path, "persons"], all().filter((_, i) => i !== index));
+        }),
       ],
     };
   }
