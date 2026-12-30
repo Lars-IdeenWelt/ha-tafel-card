@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.15.1";
+const VERSION = "0.15.2";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -2817,10 +2817,29 @@ const DAY = 24 * HOUR;
 /** Zustände, in denen eine Maschine nicht läuft. Alles andere gilt als „läuft“, solange nichts eingestellt ist. */
 const IDLE = ("off power_off poweroff power_fail none idle ready initial initializing standby sleep end ended finish finished done complete completed running_end cleaning_is_done " +
   "cooling_done error fault cancel cancelled canceled aborted stop stopped inactive not_running reserved reservation scheduled delay delayed delayed_start delay_start " +
-  "aus bereit beendet fertig fehler abgebrochen geplant false").split(" ");
+  "aus bereit beendet fertig fehler abgebrochen geplant getrennt verzögerter_start disconnected false").split(" ");
 const slug = (state) => String(state).trim().toLowerCase().replace(/[\s-]+/g, "_");
-const isRunning = (item, state) => (list(item.running).length ? list(item.running).includes(state) : !IDLE.includes(slug(state)) && !(state !== "" && !Number.isNaN(Number(state)) && Number(state) <= 0));
-const isPaused = (state) => /^(pause|paused|pausiert)$/.test(slug(state));
+const isNumber = (state) => String(state).trim() !== "" && !Number.isNaN(Number(state));
+
+/** Haier, Hoover und Candy (Erweiterung hOn) melden Zahlen: 7 heißt „beendet“, nicht „läuft“. */
+const HON = { 0: "off", 1: "ready", 2: "running", 3: "paused", 4: "scheduled", 5: "scheduled", 6: "error", 7: "finished", 8: "running", 9: "running" };
+
+/** Zustand als Wort. Zahlen übersetzt Home Assistant oft selbst, zum Beispiel „7“ in „Beendet“. */
+function stateWord(hass, id, state) {
+  const st = hass && id && hass.states[id];
+  if (!st || !isNumber(state) || st.attributes.unit_of_measurement) return slug(state);
+  const reg = (hass.entities || {})[id] || {};
+  if (reg.platform === "hon" && HON[Number(state)]) return reg.translation_key === "dishwasher_mode" && Number(state) === 3 ? "scheduled" : HON[Number(state)];
+  const label = hass.formatEntityState ? hass.formatEntityState(st, state) : "";
+  return /[a-zäöü]/i.test(label || "") ? slug(label) : slug(state);
+}
+
+function isRunning(hass, item, state) {
+  if (list(item.running).length) return list(item.running).includes(state);
+  const word = stateWord(hass, item.entity, state);
+  return !IDLE.includes(word) && !(isNumber(word) && Number(word) <= 0);
+}
+const isPaused = (word) => /^(pause|paused|pausiert)$/.test(word);
 
 const NOTICE = {
   machine: { label: "Maschine", sub: "Waschmaschine, Trockner, Geschirrspüler", icon: "mdi:washing-machine" },
@@ -3247,11 +3266,11 @@ class TafelMeldungen extends HTMLElement {
       let i = trail.length - 1;
       const [state] = trail[i];
       base.icon = x.icon || machineIcon(base.name);
-      if (isRunning(x, state)) {
-        while (i > 0 && isRunning(x, trail[i - 1][0])) i -= 1;
+      if (isRunning(hass, x, state)) {
+        while (i > 0 && isRunning(hass, x, trail[i - 1][0])) i -= 1;
         const start = trail[i][1];
         const end = endOf(hass.states[x.time]);
-        const paused = isPaused(state);
+        const paused = isPaused(stateWord(hass, x.entity, state));
         const left = end && end - now;
         return {
           ...base, half: true, tap: x.entity, color: x.color || (paused ? GREY : BLUE),
@@ -3262,16 +3281,16 @@ class TafelMeldungen extends HTMLElement {
         };
       }
       // Fertig ist nur, was vorher wirklich lief. „Beendet“ allein bleibt bei manchen Geräten ewig stehen.
-      while (i > 0 && !isRunning(x, trail[i - 1][0])) i -= 1;
+      while (i > 0 && !isRunning(hass, x, trail[i - 1][0])) i -= 1;
       if (!i) return undefined;
       const at = trail[i][1];
       // Die Tür kann schon auf sein, bevor das Gerät „fertig“ meldet: Manche fragen nur alle paar Minuten nach.
       let from = i - 1;
-      while (from > 0 && isRunning(x, trail[from - 1][0])) from -= 1;
+      while (from > 0 && isRunning(hass, x, trail[from - 1][0])) from -= 1;
       const early = Math.max(at - 5 * MINUTE, trail[from][1]);
       const door = this._trail(x, x.door).pop();
       if (now - at > 2 * DAY || this._opened(x) > early || (door && ["on", "open", "opened"].includes(slug(door[0]))) || (this._done[base.key] || 0) >= at) return undefined;
-      const wrong = /error|fault|fehler/.test(slug(state));
+      const wrong = /error|fault|fehler/.test(stateWord(hass, x.entity, state));
       return { ...base, half: true, tap: x.entity, color: wrong ? RED : GREEN, big: wrong ? "Fehler" : "Fertig", foot: `Seit ${spanText(now - at)}`, part: wrong ? undefined : 100, tick: at };
     }
 
@@ -6061,7 +6080,7 @@ class TafelEditor extends HTMLElement {
     const parts = {
       machine: () => {
         const now = list(x.running);
-        const auto = [...new Set([...list(st && st.attributes.options)])].filter((v) => isRunning({}, v));
+        const auto = [...new Set([...list(st && st.attributes.options)])].filter((v) => isRunning(this._hass, { entity: x.entity }, v));
         return [
           nameForm(),
           this._pickRow(path, "entity", "mdi:list-status", "Status", "Bitte auswählen", undefined),
