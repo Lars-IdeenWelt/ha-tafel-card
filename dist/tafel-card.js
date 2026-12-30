@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.10.0";
+const VERSION = "0.10.1";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -2944,6 +2944,7 @@ const NOTICE_BAR_STYLE = `
   .pill .side { display: none; flex: none; font-size: calc(14px * var(--s, 1)); } @container (min-width: 330px) { .pill .side { display: block; } }
   .pill .tick { margin-right: 6px; } .pill .way { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; border-radius: 0; } .pill .way i { border-radius: 0; }
   .pills.narrow .pill { flex-basis: 150px; }
+  .pills .pill:only-child { flex: 0 1 auto; max-width: 100%; container-type: normal; } .pill:only-child .side { display: none; }
   .icons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 14px; }
   .icons button { pointer-events: auto; position: relative; width: calc(48px * var(--s, 1)); height: calc(48px * var(--s, 1)); min-width: 44px; min-height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--chip-text); box-shadow: 0 0 0 2.5px var(--card-background-color, #fff), 0 4px 12px rgba(0, 0, 0, .5); }
   .icons ha-icon { --mdc-icon-size: calc(27px * var(--s, 1)); display: block; }
