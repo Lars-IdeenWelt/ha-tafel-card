@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.10.1";
+const VERSION = "0.11.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -494,6 +494,17 @@ const STYLE = `
   .btn .counts { position: absolute; top: -6px; right: -5px; display: flex; gap: 3px; overflow: visible; }
   .counts b { min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px; display: grid; place-items: center; font-size: 13px; font-weight: 700; line-height: 1;
     box-shadow: 0 0 0 2px var(--card-background-color, #fff); }
+  .card.grouped { container-type: inline-size; } :host([fill]) .card.grouped { width: 100%; }
+  .grouped .chev { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, currentColor 13%, transparent); }
+  .grouped .slider { flex-basis: 36%; }
+  .members { --chip: initial; --chip-text: initial; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 10px; padding: 8px 10px; border-radius: 18px; background: var(--card-background-color, #fff); color: var(--primary-text-color, #15181c); }
+  :host([glass]) .members { margin: 8px 0 2px 12px; padding: 0 0 0 12px; border-radius: 0; background: none; border-left: 3px solid color-mix(in srgb, currentColor 18%, transparent); }
+  :host([plain]) .card { background: none !important; border: 0; border-radius: 0; padding: 0; color: inherit !important; } :host([plain]) .top { min-height: 44px; } :host([plain]) .main { min-height: 44px; }
+  :host([plain]) .top { gap: 8px; } :host([plain]) .main { gap: 9px; } :host([plain]) .slider { min-width: var(--narrow, 80px); flex-basis: var(--share, 46%); height: max(36px, calc(44px * var(--s, 1))); } :host([plain]) .name { font-size: max(15px, calc(17px * var(--s, 1))); }
+  @container (max-width: 345px) { .grouped > .top { gap: 8px; } .grouped > .top .main { gap: 10px; } .grouped > .top .slider { flex-basis: 27%; } .grouped .chev { width: 40px; } }
+  @container (max-width: 290px) { :host([glass]) .grouped .members { margin-left: 0; padding-left: 0; border: 0; } .grouped .members { --narrow: 56px; --share: 30%; } .grouped > .top { flex-wrap: wrap; } .grouped > .top .main { flex: 1 1 calc(100% - 60px); } .grouped > .top .chev { order: 1; } .grouped > .top .slider { order: 2; flex: 1 1 100%; } }
+  :host([half]) .grouped > .top .main { flex: 1 1 calc(100% - 60px); } :host([half]) .grouped > .top .chev { order: 1; } :host([half]) .grouped > .top .slider { order: 2; flex: 1 1 100%; }
+  :host([compact]) .grouped .chev, :host([compact]) .members { display: none; }
   .blink { animation: blink 1s ease-in-out infinite; }
   .ok { animation: ok .5s ease-out; }
   @keyframes blink { 50% { filter: brightness(1.45); box-shadow: 0 0 0 4px color-mix(in srgb, var(--bg, ${RED}) 40%, transparent); } }
@@ -1015,6 +1026,23 @@ function sliderOf(st) {
   return undefined;
 }
 
+/** Lampen einer Lichtgruppe aus Home Assistant. Ohne Gruppe leer. */
+function groupLights(hass, id) {
+  const st = domainOf(id) === "light" && hass.states[id];
+  const ids = st ? list(st.attributes.entity_id).filter((x) => x !== id && domainOf(x) === "light" && hass.states[x]) : [];
+  return ids.length > 1 ? ids : [];
+}
+
+/** „Wohnzimmer Deckenlampe Links“ heißt unter der Deckenlampe nur „Links“. */
+function memberName(hass, id, group, title) {
+  const area = (hass.areas || {})[areaOf(hass, id)];
+  const st = hass.states[group];
+  const cut = [area && area.name, st && st.attributes.friendly_name, title].filter(Boolean).map((x) => x.toLowerCase());
+  let name = entityName(hass, id);
+  for (let i = 0; i < 2; i++) cut.forEach((x) => name.toLowerCase().startsWith(`${x} `) && (name = name.slice(x.length + 1).trim() || name));
+  return name;
+}
+
 /** „Vor 38 Minuten“ in der Sprache von Home Assistant. */
 function sinceText(hass, st) {
   const sec = Math.max(0, (Date.now() - new Date(st.last_changed).getTime()) / 1000);
@@ -1226,16 +1254,26 @@ class TafelCard extends TafelBase {
       if (edit && edit.onSort) sortable(subs.map((b) => b.el), (order) => edit.onSort("sub_buttons", order));
       (inRow ? this._card : top).append(box);
     }
-    if (extra.length) {
+    // Ob das Gerät eine Lampengruppe ist, zeigt sich erst mit den Daten aus Home Assistant.
+    const group = this._canGroup();
+    this._members = undefined;
+    if (extra.length || group) {
       const icon = document.createElement("ha-icon");
       icon.icon = "mdi:chevron-down";
       this._chev = h("button", "chev press", icon);
       this._chev.setAttribute("aria-label", "Mehr anzeigen");
-      this._extra = h("div", "row", ...extra.map((b) => b.el));
+      this._extra = extra.length ? h("div", "row", ...extra.map((b) => b.el)) : undefined;
       this._chev.addEventListener("click", () => this._toggleExpand());
       top.append(this._chev);
-      this._card.append(this._extra);
-      this._setExpand(!!this._open || !!edit);
+      if (this._extra) this._card.append(this._extra);
+      if (group) {
+        this._members = h("div", "members");
+        this._card.append(this._members);
+        this._memberCards = [];
+        this._memberKey = "";
+        this._chev.hidden = !extra.length;
+      }
+      this._setExpand(!!this._open || (!!edit && !!extra.length));
     } else {
       this._chev = this._extra = undefined;
     }
@@ -1246,13 +1284,43 @@ class TafelCard extends TafelBase {
 
   _setExpand(open) {
     this._open = open;
-    this._extra.hidden = !open;
+    if (this._extra) this._extra.hidden = !open;
+    if (this._members) this._members.hidden = !open || !this._memberCards.length;
     this._chev.classList.toggle("open", open);
     this._chev.setAttribute("aria-expanded", String(open));
   }
 
   _toggleExpand() {
-    if (this._extra) this._setExpand(!this._open);
+    if (this._chev) this._setExpand(!this._open);
+  }
+
+  /** Lampen einer Gruppe lassen sich aufklappen. Buttons mit eigenem Pop-up bleiben schlicht, außer es ist eingeschaltet. */
+  _canGroup() {
+    const c = this._config;
+    return !c.layout && domainOf(c.entity) === "light" && (c.members === undefined ? !c.popup : !!c.members);
+  }
+
+  _updateMembers(hass, name) {
+    if (!this._members) return;
+    const c = this._config;
+    const ids = groupLights(hass, c.entity);
+    const key = JSON.stringify([ids, name]);
+    if (key !== this._memberKey) {
+      this._memberKey = key;
+      ids.forEach((id) => this._entities.add(id));
+      this._memberCards = ids.map((id) => {
+        const card = document.createElement("tafel-card");
+        card.setAttribute("plain", "");
+        card.setConfig({ entity: id, name: memberName(hass, id, c.entity, name), style: "glass", size: Math.max(60, Math.round(sizeOf(c.size) * 82)), members: false, secondary: "none", slider: true, color_rules: [{ state: "on", color: YELLOW }], tap_action: defaultAction(id) });
+        return card;
+      });
+      this._members.replaceChildren(...this._memberCards);
+      this._card.classList.toggle("grouped", ids.length > 0);
+      this._chev.hidden = !ids.length && !this._extra;
+      this._chev.setAttribute("aria-label", ids.length ? `${name}: Lampen einzeln zeigen` : "Mehr anzeigen");
+      this._setExpand(!!this._open);
+    }
+    this._memberCards.forEach((card) => (card.hass = hass));
   }
 
   _tapAction() {
@@ -1351,11 +1419,15 @@ class TafelCard extends TafelBase {
     if (!icon && st) Object.assign(this._stateIcon, { hass, stateObj: st });
     this._main.hidden = c.layout === "separator" && !c.name && !c.icon && !c.entity && !this.editing;
     setText(this._name, c.name || (st && st.attributes.friendly_name) || c.entity || "");
+    this._updateMembers(hass, this._name.textContent);
+    const lamps = (this._memberCards && this._members && this._memberCards.length && groupLights(hass, c.entity)) || [];
+    const lampsOn = lamps.filter((id) => hass.states[id].state === "on").length;
     let sub;
     if (this._hint) sub = this._hint;
     else if (c.entity && !st) sub = "Entität nicht gefunden";
     else if (rule.text) sub = String(rule.text);
     else if (c.secondary === "none") sub = "";
+    else if (lampsOn && (!c.secondary || c.secondary === "last_changed")) sub = lampsOn === lamps.length ? `Alle ${lampsOn} an` : `${lampsOn} von ${lamps.length} an`;
     else if (c.secondary === "state_since") sub = st ? stateSinceText(hass, st) : "";
     else if (counts.length && !c.secondary) sub = counts.map(([k, n], i) => (i ? k.text(n).toLowerCase() : k.text(n))).join(", ");
     else if (c.secondary === "last_changed") sub = st ? sinceText(hass, st) : "";
@@ -5006,6 +5078,7 @@ class TafelEditor extends HTMLElement {
         ...this._sizePick("Größe der Karte", path, "size"),
         ...(list(c.sub_buttons).length ? this._sizePick("Größe der Sub-Buttons", path, "sub_button_size") : []),
         !c.layout && sliderOf(st) && check("Schieberegler, z. B. für Helligkeit", !!c.slider, (v) => put("slider")(v || undefined)),
+        !c.layout && groupLights(this._hass, c.entity).length > 0 && check("Lampen der Gruppe einzeln aufklappen", c.members === undefined ? !c.popup : !!c.members, (v) => put("members")(v === !c.popup ? undefined : v)),
         c.entity && check("Zeigen, seit wann der Zustand gilt", c.secondary === "last_changed", (v) => put("secondary")(v ? "last_changed" : undefined)),
         c.layout === "gauge" &&
           this._form(["min", "max"].map((name) => ({ name, selector: { number: { mode: "box", step: "any" } } })), { min: 0, max: 100, ...c }, (v) => this._set(path, v, false)),

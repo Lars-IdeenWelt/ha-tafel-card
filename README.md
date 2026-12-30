@@ -78,6 +78,7 @@ sub_buttons:
 | `layout` | `separator` (Trennzeile, auf Wunsch mit Sub-Buttons) oder `gauge` (Rundanzeige, dazu `min` und `max`) |
 | `size`, `sub_button_size` | Größe der Karte und der Sub-Buttons: `small`, `medium`, `large` oder 50 bis 200 (Prozent) |
 | `slider` | `true`: Regler für Helligkeit, Rollo-Position, Lautstärke, Lüfter oder Zahlen |
+| `members` | Ist die `entity` eine Lichtgruppe aus Home Assistant, klappt ein Pfeil die einzelnen Lampen auf, jede mit eigenem Regler. `false`: ohne Pfeil, `true`: auch bei Buttons mit eigenem Pop-up |
 
 `secondary: last_changed` zeigt, seit wann der Zustand gilt, z. B. „Vor 5 Minuten“. `secondary: state_since` schreibt den Zustand dazu, z. B. „Geöffnet seit 5 Minuten“.
 
