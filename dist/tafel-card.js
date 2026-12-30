@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.13.1";
+const VERSION = "0.14.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -2731,6 +2731,7 @@ const NOTICE = {
   machine: { label: "Maschine", sub: "Waschmaschine, Trockner, Geschirrspüler", icon: "mdi:washing-machine" },
   batteries: { label: "Leere Batterien", sub: "Aus der Erweiterung Batterien", icon: "mdi:battery-alert", color: RED },
   silent: { label: "Sensor meldet sich nicht", sub: "Zum Beispiel seit einem Tag", icon: "mdi:access-point-off", color: ORANGE },
+  dwd: { label: "Wetterwarnungen", sub: "Vom Deutschen Wetterdienst (DWD)", icon: "mdi:alert", color: ORANGE },
   mail: { label: "Post", sub: "Kontakt am Briefkasten", icon: "mdi:mailbox-up", color: YELLOW },
   custom: { label: "Eigene Meldung", sub: "Wenn ein Gerät einen bestimmten Zustand hat", icon: "mdi:bell", color: BLUE },
 };
@@ -2775,6 +2776,38 @@ const spanText = (ms) => {
   const n = Math.max(1, Math.floor(ms / size));
   return `${n} ${n === 1 ? one : many}`;
 };
+
+/* Wetterwarnungen aus der Integration „Deutscher Wetterdienst (DWD) Wetterwarnungen“. Farben wie auf der Warnkarte. */
+const DWD_LEVELS = { 1: ["Wetterwarnung", "#ffeb3b"], 2: ["Markantes Wetter", "#fb8c00"], 3: ["Unwetterwarnung", "#e53935"], 4: ["Extremes Unwetter", "#880e4f"] };
+const DWD_ICONS = [
+  [/gewitter/i, "mdi:weather-lightning"], [/orkan|sturm|böe|wind/i, "mdi:weather-windy"], [/tauwetter/i, "mdi:snowflake-melt"], [/schnee/i, "mdi:weather-snowy-heavy"],
+  [/glätte|glatteis/i, "mdi:snowflake-alert"], [/frost/i, "mdi:snowflake-thermometer"], [/regen/i, "mdi:weather-pouring"], [/nebel/i, "mdi:weather-fog"], [/hitze|uv/i, "mdi:weather-sunny-alert"],
+];
+const dwdSensors = (hass) =>
+  Object.values(hass.states).filter((st) => st.entity_id.startsWith("sensor.") && st.attributes.region_id !== undefined && st.attributes.warning_count !== undefined && !((hass.entities || {})[st.entity_id] || {}).hidden);
+
+/** „SCHWERES GEWITTER mit HAGEL“ → „Schweres Gewitter mit Hagel“ */
+const calmText = (text) => String(text || "").replace(/[A-ZÄÖÜ]{2,}/g, (w) => (/^(UV|DWD)$/.test(w) ? w : ["UND", "MIT", "VOR", "ODER", "BIS"].includes(w) ? w.toLowerCase() : w[0] + w.slice(1).toLowerCase()));
+
+/** Alle gültigen Warnungen, die schwersten zuerst. x = { region, level, advance } */
+function dwdWarnings(hass, x, now) {
+  const seen = new Set();
+  return dwdSensors(hass)
+    .filter((st) => !x.region || String(st.attributes.region_id) === String(x.region))
+    .flatMap((st) => Array.from({ length: Number(st.attributes.warning_count) || 0 }, (_, i) => {
+      const get = (key) => st.attributes[`warning_${i + 1}_${key}`];
+      const time = (key) => (get(key) ? new Date(get(key)).getTime() : undefined);
+      return { entity: st.entity_id, region: st.attributes.region_name, level: Math.min(4, Math.max(1, Number(get("level")) || 1)), name: calmText(get("name")) || "Wetterwarnung", text: get("description"), todo: get("instruction"), start: time("start"), end: time("end") };
+    }))
+    .filter((w) => {
+      const key = [w.region, w.name, w.level, w.start, w.end].join();
+      if ((w.end && w.end <= now) || w.level < (Number(x.level) || 1) || (x.advance === false && w.start > now) || seen.has(key)) return false;
+      return seen.add(key);
+    })
+    .sort((a, b) => b.level - a.level || (a.start || 0) - (b.start || 0));
+}
+const dwdIcon = (w) => (DWD_ICONS.find(([test]) => test.test(w.name)) || [0, "mdi:alert"])[1];
+const dwdTime = (w, now) => (w.start > now ? `ab ${clockText(w.start)}` : w.end ? `bis ${clockText(w.end)}` : "");
 
 /** Sensor der Integration Batterien. Er kennt Name, Typ und Anzahl und weiß, was leer ist. */
 const batterySensor = (hass) => {
@@ -2992,7 +3025,7 @@ class TafelMeldungen extends HTMLElement {
       this._hass
         .callWS({ type: "history/history_during_period", start_time: start, entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false })
         .then((all) => {
-          this._past[x.entity] = Object.fromEntries(ids.map((id) => [id, list(all[id]).map((e) => [e.s, (e.lc || e.lu) * 1000])]));
+          this._past[x.entity] = Object.fromEntries(ids.map((id) => [id, list(all[id]).map((e) => [e.s, Math.floor(Math.round((e.lc || e.lu) * 1e6) / 1000)])]));
           this._update();
         }, () => {});
     };
@@ -3008,8 +3041,10 @@ class TafelMeldungen extends HTMLElement {
     const live = (this._live[id] = this._live[id] || []);
     const now = [st.state, new Date(st.last_changed).getTime()];
     if (!live.length || live[live.length - 1][0] !== now[0] || live[live.length - 1][1] !== now[1]) live.push(now);
-    const past = ((this._past[x.entity] || {})[id] || []).filter(([, t]) => t < live[0][1]);
+    // Der Verlauf kennt auch, was hier nicht ankam: Tür auf und wieder zu, während das Handy schlief.
+    const past = (this._past[x.entity] || {})[id] || [];
     return [...past, ...live]
+      .sort((a, b) => a[1] - b[1])
       .filter(([state]) => !OFFLINE.includes(state) && state !== "")
       .filter(([state], i, all) => !i || all[i - 1][0] !== state);
   }
@@ -3084,6 +3119,24 @@ class TafelMeldungen extends HTMLElement {
       ] };
     }
 
+    if (x.type === "dwd") {
+      const all = dwdWarnings(hass, x, now);
+      if (!all.length) return undefined;
+      const [w] = all;
+      const line = (y) => [DWD_LEVELS[y.level][0], dwdTime(y, now)].filter(Boolean).join(", ");
+      const places = new Set(all.map((y) => y.region)).size > 1;
+      // Der Text kommt von außen. Als Vorlage soll Home Assistant ihn nicht lesen.
+      const plain = (text) => String(text || "").replace(/[{}<>]/g, "").trim();
+      return {
+        ...base, icon: x.icon || dwdIcon(w), color: x.color || DWD_LEVELS[w.level][1], count: all.length, short: w.name, title: "Wetterwarnungen",
+        name: x.name || w.name, sub: `${line(w)}${all.length > 1 ? `, ${all.length - 1} weitere` : ""}`,
+        open: () => dwdWarnings(this._hass, x, Date.now()).flatMap((y) => [
+          { type: "custom:tafel-card", style: "glass", icon: dwdIcon(y), color: DWD_LEVELS[y.level][1], name: y.name, secondary: { text: [places && y.region, line(y)].filter(Boolean).join(", ") }, tap_action: { action: "more-info", entity: y.entity } },
+          ...(plain(y.text) || plain(y.todo) ? [{ type: "markdown", text_only: true, content: [[y.start && `Von ${clockText(y.start)}`, y.end && `bis ${clockText(y.end)}`].filter(Boolean).join(" "), plain(y.text), plain(y.todo)].filter(Boolean).join("\n\n") }] : []),
+        ]),
+      };
+    }
+
     if (x.type === "silent") {
       const limit = (Number(x.hours) || 24) * HOUR;
       const rows = watchedSensors(hass).filter((b) => !list(x.exclude).includes(b.entity_id)).map((b) => ({ ...b, since: silentSince(hass, b) })).filter((b) => b.since && now - b.since >= limit && (!this._asked || this._asked.has(b.entity_id) || !this._doubt(b)))
@@ -3138,7 +3191,7 @@ class TafelMeldungen extends HTMLElement {
   _tap(n, card) {
     if (this.preview) return;
     if (!n.open) return n.tap && fire(this, "hass-more-info", { entityId: n.tap });
-    this._popup = TafelPopup.open(this, { config: { style: "glass", cards: n.open() }, source: card, title: n.name, icon: n.icon, color: () => n.color });
+    this._popup = TafelPopup.open(this, { config: { style: "glass", cards: n.open() }, source: card, title: n.title || n.name, icon: n.icon, color: () => n.color });
   }
 
   _update() {
@@ -3244,11 +3297,12 @@ class TafelMeldungen extends HTMLElement {
 /* ---------- Feste Leiste am oberen Rand ---------- */
 
 const noticeKey = (found) => JSON.stringify(found.map((n) => [n.key, n.name, n.icon, n.color, n.big, n.sub, n.foot, n.short, n.part && Math.round(n.part), !!n.tick]));
-/** Maschinen zuerst und zu zweit nebeneinander. Bleibt eine übrig, bekommt sie die ganze Breite. */
+/** Wetterwarnungen ganz vorne, dann Maschinen, zu zweit nebeneinander. Bleibt eine übrig, bekommt sie die ganze Breite. */
 const noticeOrder = (found) => {
   const pairs = found.filter((n) => n.half);
   if (pairs.length % 2) pairs[pairs.length - 1].half = false;
-  return [...pairs, ...found.filter((n) => !pairs.includes(n))];
+  const first = (n) => n.x.type === "dwd";
+  return [...found.filter(first), ...pairs, ...found.filter((n) => !pairs.includes(n) && !first(n))];
 };
 const SAMPLE = [
   { x: { type: "machine" }, key: "1", icon: "mdi:washing-machine", color: BLUE, name: "Waschmaschine", big: "1 Std. 25 Min.", short: "1:25 Std.", part: 40 },
@@ -5672,7 +5726,7 @@ class TafelEditor extends HTMLElement {
         this._listPreview(path),
         txt("p", "hint", inside ? "Ist nichts los, verschwindet die ganze Leiste." : c.fixed === false ? "Ist nichts los, verschwindet die Leiste. Sie steht dort, wo du sie im Dashboard hinziehst." : "Steht von selbst ganz oben, egal wo die Karte im Dashboard liegt. Ist nichts los, ist sie weg."),
         ...items.map((x, i) => this._row(x.type === "machine" ? x.icon || machineIcon(noticeName(this._hass, x)) : x.icon || (NOTICE[x.type] || NOTICE.custom).icon, noticeName(this._hass, x), x.type === "machine" ? this._doorInfo(x) : (NOTICE[x.type] || NOTICE.custom).sub, () => this._go("notice", { path: [...at, i] }))),
-        this._row("mdi:plus", "Meldung hinzufügen", "Maschine, Post, Batterie …", () => this._go("addnotice", { path: at }), { end: "" }),
+        this._row("mdi:plus", "Meldung hinzufügen", "Maschine, Wetter, Post, Batterie …", () => this._go("addnotice", { path: at }), { end: "" }),
         ...(top ? [
           txt("h3", "", "Aussehen der Leiste"),
           this._segment(LOOKS, barLook(c), (v) => this._set([...path, "look"], v)),
@@ -5740,6 +5794,7 @@ class TafelEditor extends HTMLElement {
         txt("h3", "", "Andere"),
         !have.some((x) => x.type === "batteries") && this._row(NOTICE.batteries.icon, NOTICE.batteries.label, NOTICE.batteries.sub, () => add({ type: "batteries" })),
         !have.some((x) => x.type === "silent") && this._row(NOTICE.silent.icon, NOTICE.silent.label, NOTICE.silent.sub, () => add({ type: "silent" })),
+        !have.some((x) => x.type === "dwd") && this._row("mdi:weather-lightning", NOTICE.dwd.label, NOTICE.dwd.sub, () => add({ type: "dwd" })),
         this._row(NOTICE.mail.icon, NOTICE.mail.label, NOTICE.mail.sub, device("Welcher Kontakt ist an der Klappe?", "Geht er auf, erscheint „Post ist da“.", contact, (entity) => ({ type: "mail", entity }))),
         this._row("mdi:washing-machine", "Andere Maschine", "Selbst einen Status auswählen", device("Woran erkennt man, dass sie läuft?", "Zum Beispiel ein Sensor „Status“ oder ein Schalter.", (id) => ["sensor", "binary_sensor", "switch", "input_boolean", "input_select", "select"].includes(domainOf(id)), (entity) => ({ type: "machine", entity, name: entityName(this._hass, entity) }))),
         this._row(NOTICE.custom.icon, NOTICE.custom.label, NOTICE.custom.sub, device("Welches Gerät?", "", undefined, (entity) => ({ type: "custom", entity, name: entityName(this._hass, entity), state: ["on"] }))),
@@ -5803,6 +5858,21 @@ class TafelEditor extends HTMLElement {
       batteries: () => [
         txt("p", "hint", batterySensor(hass) ? "Kommt aus deiner Erweiterung Batterien. Was als leer gilt und welche Geräte zählen, stellst du dort ein." : "Dafür brauchst du die Erweiterung Batterien. Sobald sie installiert ist, geht es von selbst."),
       ],
+      dwd: () => {
+        const regions = [...new Map(dwdSensors(hass).map((s) => [String(s.attributes.region_id), s.attributes.region_name])).entries()];
+        if (!regions.length)
+          return [
+            txt("p", "note", "Dafür braucht Home Assistant die Integration „Deutscher Wetterdienst (DWD) Wetterwarnungen“. Trag dort deinen Ort oder Landkreis ein, danach geht es hier von selbst."),
+            this._row("mdi:plus", "Integration einrichten", "Öffnet Home Assistant in einem neuen Tab", () => window.open("/config/integrations/dashboard/add?domain=dwd_weather_warnings", "_blank", "noopener")),
+          ];
+        return [
+          txt("p", "hint", "Gibt es eine Warnung, steht sie ganz vorne in der Leiste. Ein Tipp zeigt den ganzen Text. Ist sie vorbei, verschwindet sie von selbst."),
+          ...(regions.length > 1 ? [txt("h3", "", "Welche Gegend?"), this._segment([[undefined, "Alle"], ...regions], x.region === undefined ? undefined : String(x.region), (v) => this._set([...path, "region"], v))] : [txt("p", "hint", `Gilt für: ${regions[0][1]}`)]),
+          txt("h3", "", "Ab welcher Stufe?"),
+          this._segment([[undefined, "Alle"], [2, "Markant"], [3, "Unwetter"]], Number(x.level) > 1 ? Number(x.level) : undefined, (v) => this._set([...path, "level"], v)),
+          this._check("Auch schon vorher ankündigen", x.advance !== false, (on) => this._set([...path, "advance"], on ? undefined : false, false)),
+        ];
+      },
       silent: () => [
         txt("p", "hint", batterySensor(hass) ? "Überwacht alle Geräte mit Batterie, die in deiner Erweiterung Batterien ausgewählt sind." : "Dafür brauchst du die Erweiterung Batterien. Sobald sie installiert ist, geht es von selbst."),
         number("hours", "", 24, 720, "Std."),

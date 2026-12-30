@@ -251,6 +251,7 @@ Jede Meldung hat einen `type` und auf Wunsch `name`, `icon` und `color`:
 | `mail` | Post ist da | `entity`: Kontakt an der Einwurfklappe. `door`: Kontakt an der Tür zum Rausnehmen |
 | `batteries` | Leere Batterien | Kommt aus der Integration [Batterien](https://github.com/Lars-IdeenWelt/ha-batterien) |
 | `silent` | Sensor meldet sich nicht mehr | `hours`: ab wann, Standard `24`. `exclude`: Batterie-Sensoren, die nicht überwacht werden |
+| `dwd` | Wetterwarnungen vom Deutschen Wetterdienst | Kommt aus der Integration [DWD Wetterwarnungen](https://www.home-assistant.io/integrations/dwd_weather_warnings/). `level`: ab welcher Stufe, `1` (alle) bis `4`. `advance: false`: erst zeigen, wenn die Warnung gilt. `region`: Warnzellen-ID, wenn mehrere Gegenden eingerichtet sind |
 | `custom` | Gerät hat einen bestimmten Zustand | `entity`, `state` (Liste, Standard `on`), `minutes`: erst nach dieser Zeit, `text`, `tick: true`: Haken zum Wegtippen |
 
 „Fertig“ und „Post ist da“ verschwinden, wenn die Tür (`door`) aufgeht, oder mit einem Tipp auf den Haken. Der Haken gilt für den angemeldeten Benutzer auf allen seinen Geräten, „Fertig“ verschwindet nach zwei Tagen von selbst. Beides braucht den Verlauf (`recorder`) der Geräte.
@@ -269,6 +270,7 @@ items:
     entity: binary_sensor.briefkasten_klappe
     door: binary_sensor.briefkasten_tuer
   - type: batteries
+  - type: dwd
   - type: silent
     hours: 24
 ```
