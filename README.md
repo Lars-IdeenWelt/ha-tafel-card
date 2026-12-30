@@ -242,8 +242,11 @@ Zeigt nur, was gerade los ist, und verschwindet sonst ganz. Sie steht von selbst
 | `look` | Aussehen auf Tablet und Computer: ohne Angabe einzelne Buttons, sonst eine durchgehende Leiste, `color` (jede Meldung in ihrer Farbe), `dark` oder `blue` |
 | `mobile` | `bar`: auch auf dem Handy wie am Computer statt kleiner Symbole |
 | `size` | `small`, `large` oder Prozent |
+| `hide_machines` | Status-Sensoren gefundener Maschinen, die nicht erscheinen sollen |
 | `fixed` | `false`: einzelne Karten dort, wo die Karte im Dashboard liegt |
 | `style` | Nur mit `fixed: false` und in Pop-ups. `solid`: farbige Karten |
+
+Waschmaschine, Trockner und Geschirrspüler mit Status und Restzeit findet die Leiste von selbst, sie müssen nicht unter `items` stehen. In Pop-ups erscheint nur, was eingetragen ist.
 
 Jede Meldung hat einen `type` und auf Wunsch `name`, `icon` und `color`:
 

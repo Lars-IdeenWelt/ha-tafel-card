@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.15.0";
+const VERSION = "0.15.1";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -2976,6 +2976,49 @@ const NOTICE_STYLE = `
   .go { flex: none; opacity: .7; }
 `;
 
+/** Geräte mit einer Restzeit, dazu gleich Status und Tür. */
+function findMachines(hass) {
+  const groups = {};
+  Object.keys(hass.states).forEach((id) => {
+    const device = ((hass.entities || {})[id] || {}).device_id;
+    if (device) (groups[device] = groups[device] || []).push(id);
+  });
+  const label = (id) => `${id} ${entityName(hass, id)}`;
+  const pick = (ids, tests) => {
+    for (const test of tests) {
+      const hit = ids.find((id) => test.test(label(id)));
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  return Object.entries(groups).flatMap(([device, ids]) => {
+    const sensors = ids.filter((id) => domainOf(id) === "sensor");
+    const time = pick(sensors.filter((id) => !/percent|prozent|filter/i.test(label(id)) && hass.states[id].attributes.unit_of_measurement !== "%"), [/remaining|verbleibend|restzeit|restlaufzeit|remain/i, /completion|finish_time|end_time|end time|endzeit/i]);
+    if (!time) return [];
+    const status = pick(sensors.filter((id) => id !== time && !/door|tür|tuer|error|fehler|energ|dry_level/i.test(label(id))), [/machine_state|machine state|job_state/i, /current_state|current_status|aktueller[ _]status|run_state|operation_state|betriebs/i, /_mode$|_modus$|(^| )mode$/i, /status|state|zustand/i]);
+    if (!status) return [];
+    const doors = ids.filter((id) => domainOf(id) === "binary_sensor");
+    const door = doors.find((id) => hass.states[id].attributes.device_class === "door") || pick(doors.filter((id) => !/lock|child/i.test(label(id))), [/door|tür|tuer/i]);
+    const reg = (hass.devices || {})[device] || {};
+    const name = reg.name_by_user || reg.name || entityName(hass, status);
+    const icon = machineIcon(name);
+    // Von selbst erscheinen nur Wasch- und Spülmaschinen und Trockner, nicht etwa Drucker oder Saugroboter.
+    const home = /wasch|wash|sp(ü|ue)l|dish|trockn|dry/i.test(name) && !/filament/i.test(name) && !ids.some((id) => domainOf(id) === "vacuum");
+    return [{ device: name, home, item: { type: "machine", name: { "mdi:dishwasher": "Geschirrspüler", "mdi:tumble-dryer": "Trockner" }[icon] || (/wasch|wash/i.test(name) ? "Waschmaschine" : name), icon, entity: status, time, ...(door ? { door } : {}) } }];
+  });
+}
+
+// Durchsucht wird nur neu, wenn Geräte dazukommen oder verschwinden.
+let machineMemo = {};
+function homeMachines(hass) {
+  const count = Object.keys(hass.states).length;
+  if (machineMemo.entities !== hass.entities || machineMemo.devices !== hass.devices || machineMemo.count !== count)
+    machineMemo = { entities: hass.entities, devices: hass.devices, count, found: findMachines(hass).filter((m) => m.home) };
+  return machineMemo.found;
+}
+/** Gefundene Maschinen, die nicht schon selbst eingetragen sind. */
+const autoMachines = (hass, items) => homeMachines(hass).filter((m) => !list(items).some((x) => x && x.type === "machine" && (x.entity === m.item.entity || (x.time && x.time === m.item.time))));
+
 class TafelMeldungen extends HTMLElement {
   static getConfigElement() {
     return document.createElement("tafel-meldungen-editor");
@@ -2998,6 +3041,8 @@ class TafelMeldungen extends HTMLElement {
     if (!config || (config.items && !Array.isArray(config.items))) throw new Error("items muss eine Liste sein");
     this._config = config;
     this._items = list(config.items).filter((x) => x && typeof x === "object");
+    this._auto = new Set();
+    this._autoKey = undefined;
     this.toggleAttribute("glass", config.style !== "solid");
     this.style.setProperty("--s", sizeOf(config.size));
     this._key = undefined;
@@ -3035,6 +3080,7 @@ class TafelMeldungen extends HTMLElement {
     if (!this._config) return;
     if (!old) return this._start();
     if (old.states === hass.states) return;
+    this._collect();
     this._items.forEach((x) => this._watched(x).some((id) => old.states[id] !== hass.states[id]) && this._load(x));
     this._update();
     if (this._popup && !this._popup._closed) this._popup.update();
@@ -3085,7 +3131,20 @@ class TafelMeldungen extends HTMLElement {
     fire(this, "card-visibility-changed", { value: on });
   }
 
+  /** Eigene Meldungen und dazu die gefundenen Maschinen. In Pop-ups steht nur, was eingetragen ist. */
+  _collect() {
+    const own = list(this._config.items).filter((x) => x && typeof x === "object");
+    const found = this._inside || !this.isConnected || closestDeep(this, "tafel-popup") ? [] : autoMachines(this._hass, own).map((m) => m.item).filter((x) => !list(this._config.hide_machines).includes(x.entity));
+    const key = JSON.stringify(found);
+    if (key === this._autoKey) return;
+    this._autoKey = key;
+    this._auto = new Set(found);
+    this._items = [...own, ...found];
+    found.forEach((x) => this._load(x));
+  }
+
   _start() {
+    this._collect();
     if (!this.isConnected) return this._update();
     this._items.forEach((x) => this._load(x));
     if (!this._unsub && this._hass.connection) {
@@ -3610,7 +3669,9 @@ class TafelMeldebar {
   draw() {
     const cards = [...this.cards].filter((c) => c._found.length && c._allowed());
     const seen = new Set();
-    const found = noticeOrder(cards.flatMap((c) => c._found.map((n) => ({ ...n, card: c }))).filter((n) => !seen.has(n.key) && seen.add(n.key)));
+    // Ist eine Maschine in einer der Leisten ausgeblendet oder selbst eingetragen, soll sie nicht über eine andere wiederkommen.
+    const gone = new Set([...this.cards].flatMap((c) => [...list(c._config.hide_machines), ...list(c._config.items).filter((x) => x && x.type === "machine").map((x) => x.entity)]));
+    const found = noticeOrder(cards.flatMap((c) => c._found.filter((n) => !(c._auto.has(n.x) && gone.has(n.x.entity))).map((n) => ({ ...n, card: c }))).filter((n) => !seen.has(n.key) && seen.add(n.key)));
     if (!found.length) return this.clear();
     const { _config: config } = cards[0];
     const phone = window.innerWidth < 600;
@@ -5890,6 +5951,7 @@ class TafelEditor extends HTMLElement {
         this._listPreview(path),
         txt("p", "hint", inside ? "Ist nichts los, verschwindet die ganze Leiste." : c.fixed === false ? "Ist nichts los, verschwindet die Leiste. Sie steht dort, wo du sie im Dashboard hinziehst." : "Steht von selbst ganz oben, egal wo die Karte im Dashboard liegt. Ist nichts los, ist sie weg."),
         ...items.map((x, i) => this._row(x.type === "machine" ? x.icon || machineIcon(noticeName(this._hass, x)) : x.icon || (NOTICE[x.type] || NOTICE.custom).icon, noticeName(this._hass, x), x.type === "machine" ? this._doorInfo(x) : (NOTICE[x.type] || NOTICE.custom).sub, () => this._go("notice", { path: [...at, i] }))),
+        ...(inside ? [] : this._autoRows(path)),
         this._row("mdi:plus", "Meldung hinzufügen", "Maschine, Wetter, Post, Batterie …", () => this._go("addnotice", { path: at }), { end: "" }),
         ...(top ? [
           txt("h3", "", "Aussehen der Leiste"),
@@ -5909,35 +5971,34 @@ class TafelEditor extends HTMLElement {
     return x.door ? "Verschwindet, wenn die Tür aufgeht" : "Noch ohne Türkontakt";
   }
 
-  /** Geräte mit einer Restzeit, dazu gleich Status und Tür. */
-  _machines() {
-    const hass = this._hass;
-    const groups = {};
-    Object.keys(hass.states).forEach((id) => {
-      const device = ((hass.entities || {})[id] || {}).device_id;
-      if (device) (groups[device] = groups[device] || []).push(id);
-    });
-    const label = (id) => `${id} ${entityName(hass, id)}`;
-    const pick = (ids, tests) => {
-      for (const test of tests) {
-        const hit = ids.find((id) => test.test(label(id)));
-        if (hit) return hit;
-      }
-      return undefined;
-    };
-    return Object.entries(groups).flatMap(([device, ids]) => {
-      const sensors = ids.filter((id) => domainOf(id) === "sensor");
-      const time = pick(sensors.filter((id) => !/percent|prozent|filter/i.test(label(id)) && hass.states[id].attributes.unit_of_measurement !== "%"), [/remaining|verbleibend|restzeit|restlaufzeit|remain/i, /completion|finish_time|end_time|end time|endzeit/i]);
-      if (!time) return [];
-      const status = pick(sensors.filter((id) => id !== time && !/door|tür|tuer|error|fehler|energ|dry_level/i.test(label(id))), [/machine_state|machine state|job_state/i, /current_state|current_status|aktueller[ _]status|run_state|operation_state|betriebs/i, /_mode$|_modus$|(^| )mode$/i, /status|state|zustand/i]);
-      if (!status) return [];
-      const doors = ids.filter((id) => domainOf(id) === "binary_sensor");
-      const door = doors.find((id) => hass.states[id].attributes.device_class === "door") || pick(doors.filter((id) => !/lock|child/i.test(label(id))), [/door|tür|tuer/i]);
-      const reg = (hass.devices || {})[device] || {};
-      const name = reg.name_by_user || reg.name || entityName(hass, status);
-      const icon = machineIcon(name);
-      return [{ device: name, item: { type: "machine", name: { "mdi:dishwasher": "Geschirrspüler", "mdi:tumble-dryer": "Trockner" }[icon] || (/wasch|wash/i.test(name) ? "Waschmaschine" : name), icon, entity: status, time, ...(door ? { door } : {}) } }];
-    });
+  /** Maschinen, die von selbst erscheinen: Häkchen weg blendet aus, der Regler macht eine eigene Meldung daraus. */
+  _autoRows(path) {
+    const c = this._get(path);
+    const found = autoMachines(this._hass, c.items);
+    if (!found.length) return [];
+    return [
+      txt("h3", "", "Von selbst gefunden"),
+      ...found.map((m) => {
+        const id = m.item.entity;
+        const box = this._check(m.item.name === m.device ? m.device : `${m.item.name} (${m.device})`, !list(c.hide_machines).includes(id), (on) => this._hideMachine(path, id, !on));
+        const more = h("button", "icon", ico("mdi:tune"));
+        more.setAttribute("aria-label", `${m.item.name} einstellen`);
+        more.addEventListener("click", () => {
+          const items = list(this._get(path).items);
+          this._hideMachine(path, id, false);
+          this._stack.push({ name: "notice", path: [...path, "items", items.length] });
+          this._set([...path, "items"], [...items, m.item]);
+        });
+        return h("div", "member", box, more);
+      }),
+      txt("p", "hint", "Sie erscheinen, wenn sie laufen oder fertig sind. Häkchen weg: Die Maschine wird nicht angezeigt."),
+    ];
+  }
+
+  _hideMachine(path, id, hide) {
+    const rest = list(this._get([...path, "hide_machines"])).filter((x) => x !== id);
+    const next = hide ? [...rest, id] : rest;
+    this._set([...path, "hide_machines"], next.length ? next : undefined, false);
   }
 
   _page_addnotice({ path }) {
@@ -5947,7 +6008,7 @@ class TafelEditor extends HTMLElement {
       if (open) this._stack.push({ name: "notice", path: [...path, have.length] });
       this._set(path, [...have, item]);
     };
-    const machines = this._machines().filter((m) => !have.some((x) => x.entity === m.item.entity));
+    const machines = findMachines(this._hass).filter((m) => !have.some((x) => x.entity === m.item.entity) && !(m.home && path.length === 1));
     const device = (title, hint, filter, make) => () => this._go("device", { title, hint, filter, pick: (id) => (this._stack.pop(), add(make(id))) });
     const contact = (id) => domainOf(id) === "binary_sensor" || domainOf(id) === "input_boolean";
     return {
@@ -6071,6 +6132,8 @@ class TafelEditor extends HTMLElement {
         ...this._move(path.slice(0, -1), path[path.length - 1], list(this._get(path.slice(0, -1))).length),
         this._delete("Meldung entfernen", () => {
           this._stack.pop();
+          // Eine gefundene Maschine käme sonst gleich von selbst wieder.
+          if (kind === "machine" && path.length === 2 && homeMachines(hass).some((m) => m.item.entity === x.entity)) this._hideMachine([], x.entity, true);
           this._set(path, undefined);
         }),
       ],
