@@ -3,7 +3,7 @@
  *   custom:tafel-card         Karte mit Farbregeln und Sub-Buttons
  *   custom:tafel-raumleiste   feste, durchsichtige Leiste am unteren Rand
  */
-const VERSION = "0.9.1";
+const VERSION = "0.10.0";
 const BLUE = "#0063b1";
 const YELLOW = "#ffd54f";
 const RED = "#c62828";
@@ -2400,6 +2400,11 @@ function durationText(ms) {
   const [h, m] = [Math.floor(min / 60), min % 60];
   return [h && `${h} Std.`, m && `${m} Min.`].filter(Boolean).join(" ");
 }
+/** 85 Minuten → „1:25 Std.“, wenn wenig Platz ist */
+function shortTime(ms) {
+  const min = Math.max(1, Math.ceil(ms / MINUTE - 0.01));
+  return min < 60 ? `${min} Min.` : `${Math.floor(min / 60)}:${String(min % 60).padStart(2, "0")} Std.`;
+}
 /** Zeitpunkt des Endes, egal ob das Gerät Minuten, „1:25:00“ oder Datum und Uhrzeit meldet. */
 function endOf(st) {
   if (!st || OFFLINE.includes(st.state)) return undefined;
@@ -2523,7 +2528,7 @@ class TafelMeldungen extends HTMLElement {
     this.style.setProperty("--s", sizeOf(config.size));
     this._key = undefined;
     const style = document.createElement("style");
-    style.textContent = STYLE + NOTICE_STYLE;
+    style.textContent = STYLE + NOTICE_STYLE + NOTICE_BAR_STYLE;
     this._box = h("div", "all");
     this.shadowRoot.replaceChildren(style, this._box);
     if (this._hass) this._start();
@@ -2563,6 +2568,8 @@ class TafelMeldungen extends HTMLElement {
 
   connectedCallback() {
     this._clock = setInterval(() => this._tick(), 15000);
+    this._view = closestDeep(this, "hui-view");
+    this._inside = !!closestDeep(this, ".cell");
     if (this._hass && this._config) this._start();
   }
 
@@ -2573,6 +2580,35 @@ class TafelMeldungen extends HTMLElement {
     this._unsub = undefined;
     if (this._popup) this._popup.close();
     this._popup = undefined;
+    this._leave();
+  }
+
+  /** Fest am oberen Rand steht die Leiste nur in einer Ansicht, nicht in Pop-ups und nicht beim Bearbeiten. */
+  get _fixed() {
+    return !!this._view && this.isConnected && !this.preview && this._config.fixed !== false;
+  }
+
+  _leave() {
+    const bar = this._bar;
+    this._bar = undefined;
+    if (bar) bar.remove(this);
+  }
+
+  /** Hat jemand in Home Assistant unter „Sichtbarkeit“ etwas eingestellt, gilt das auch für die feste Leiste. */
+  _allowed() {
+    const outer = closestDeep(this, "hui-card");
+    const rules = outer && outer.config && outer.config.visibility;
+    if (!list(rules).length) return true;
+    this._show(true);
+    const ok = !outer.hidden;
+    this._show(false);
+    return ok;
+  }
+
+  _show(on) {
+    this.hidden = !on;
+    this.style.display = on ? "" : "none";
+    fire(this, "card-visibility-changed", { value: on });
   }
 
   _start() {
@@ -2664,6 +2700,7 @@ class TafelMeldungen extends HTMLElement {
         const left = end && end - now;
         return {
           ...base, half: true, tap: x.entity, color: x.color || (paused ? GREY : BLUE),
+          short: paused ? "Pause" : left > 0 ? shortTime(left) : "Läuft",
           big: paused ? "Pause" : left > 0 ? durationText(left) : left > -10 * MINUTE ? "Gleich fertig" : "Läuft",
           foot: left > 0 && !paused ? `Fertig um ${clockText(end)}` : left > 0 ? `Noch ${durationText(left)}` : `Seit ${clockText(start)}`,
           part: left > 0 && end > start ? Math.min(100, Math.max(3, ((now - start) / (end - start)) * 100)) : undefined,
@@ -2687,15 +2724,17 @@ class TafelMeldungen extends HTMLElement {
       if (!st) return undefined;
       const from = Math.max(this._opened(x), this._done[base.key] || 0);
       const hit = this._trail(x, x.entity).find(([state, t]) => ["on", "open", "opened"].includes(slug(state)) && t > from);
-      return hit && { ...base, sub: `Seit ${clockText(hit[1])}`, tick: now };
+      return hit && { ...base, short: x.name || "Post", sub: `Seit ${clockText(hit[1])}`, tick: now };
     }
 
     if (x.type === "batteries") {
       const { rows, shopping } = emptyBatteries(hass);
       if (!rows.length) return undefined;
+      const unknown = rows.filter((b) => !b.type).length;
       const buy = Object.entries(shopping).map(([type, n]) => `${n}× ${type}`).join(", ");
+      const types = buy && unknown ? `${buy}, ${unknown} unbekannt` : buy || "Typ unbekannt";
       const one = rows.length === 1;
-      return { ...base, name: one ? rows[0].name : `${rows.length} Batterien leer`, sub: one ? `Batterie leer${batteryText(rows[0]) ? `: ${batteryText(rows[0])}` : ""}` : buy, open: () => [
+      return { ...base, count: rows.length, short: one ? "Leer" : `${rows.length} leer`, name: one ? rows[0].name : `${rows.length} Batterien leer`, sub: one ? `Batterie leer${batteryText(rows[0]) ? `: ${batteryText(rows[0])}` : ""}` : types, open: () => [
         ...rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: "mdi:battery-alert", color: base.color, name: b.name, secondary: { text: batteryText(b) || "Typ unbekannt" },
           ...(b.entity_id && !b.entity_id.startsWith("binary_sensor.") ? { value: { entity: b.entity_id } } : {}), tap_action: b.entity_id ? { action: "more-info", entity: b.entity_id } : { action: "none" } })),
         ...(buy ? [{ type: "custom:tafel-card", style: "glass", icon: "mdi:cart", name: "Einkaufen", secondary: { text: buy }, tap_action: { action: "none" } }] : []),
@@ -2708,7 +2747,7 @@ class TafelMeldungen extends HTMLElement {
         .sort((a, b) => a.since - b.since);
       if (!rows.length) return undefined;
       const one = rows.length === 1;
-      return { ...base, name: one ? rows[0].name : `${rows.length} Sensoren melden sich nicht`, sub: one ? `Meldet sich seit ${spanText(now - rows[0].since)} nicht` : rows.map((b) => b.name).join(", "), open: () =>
+      return { ...base, count: rows.length, short: one ? "Still" : `${rows.length} still`, name: one ? rows[0].name : `${rows.length} Sensoren melden sich nicht`, sub: one ? `Meldet sich seit ${spanText(now - rows[0].since)} nicht` : rows.map((b) => b.name).join(", "), open: () =>
         rows.map((b) => ({ type: "custom:tafel-card", style: "glass", icon: "mdi:access-point-off", color: base.color, name: b.name, secondary: { text: `Letzte Meldung vor ${spanText(Date.now() - b.since)}` }, tap_action: { action: "more-info", entity: b.entity_id } })) };
     }
 
@@ -2748,6 +2787,8 @@ class TafelMeldungen extends HTMLElement {
   _dismiss(n) {
     this._done = { ...this._done, [n.key]: n.tick };
     this._update();
+    // Liegt noch eine Meldeleiste auf der Seite, weiß sie es auch gleich.
+    if (this._bar) this._bar.cards.forEach((c) => c !== this && ((c._done = this._done), c._update()));
     this._hass.callWS({ type: "frontend/set_user_data", key: "tafel_meldungen", value: this._done }).catch((e) => console.error("tafel-card:", e));
   }
 
@@ -2761,65 +2802,335 @@ class TafelMeldungen extends HTMLElement {
     const hass = this._hass;
     if (!hass || !this._box) return;
     const found = this._items.map((x) => this._notice(x)).filter(Boolean);
-    // Maschinen stehen zu zweit nebeneinander. Bleibt eine übrig, bekommt sie die ganze Breite.
-    const pairs = found.filter((n) => n.half);
-    if (pairs.length % 2) pairs[pairs.length - 1].half = false;
-    const key = JSON.stringify(found.map((n) => [n.key, n.name, n.icon, n.color, n.big, n.sub, n.foot, n.half, n.part && Math.round(n.part), !!n.tick]));
-    if (key !== this._key) {
-      this._key = key;
-      const glass = this.hasAttribute("glass");
-      const cards = [...pairs, ...found.filter((n) => !pairs.includes(n))].map((n) => {
-        const big = h("span", "big");
-        const name = h("span", "name");
-        const sub = h("span", "sub");
-        setText(name, n.name);
-        setText(big, n.big || "");
-        setText(sub, n.sub || "");
-        const main = h("button", "main press", ico(n.icon), h("span", "text", name, big, sub));
-        const top = h("div", "top", main);
-        const low = h("div", "low");
-        if (n.open) top.append(h("span", "go", ico("mdi:chevron-right")));
-        if (n.tick) {
-          const tick = h("button", "tick press", ico("mdi:check"));
-          tick.setAttribute("aria-label", `${n.name}: erledigt`);
-          tick.addEventListener("click", (e) => (e.stopPropagation(), !this.preview && this._dismiss(n)));
-          // Zu zweit ist oben kein Platz mehr, dann rückt der Haken nach unten.
-          (n.half ? low : top).append(tick);
-        }
-        const card = h("div", `card n ${n.half ? "half" : ""} ${n.x.type === "machine" ? "machine" : ""}`, top);
-        if (n.part !== undefined) {
-          const bar = h("i");
-          bar.style.width = `${n.part}%`;
-          card.append(h("div", "way", bar));
-        }
-        if (n.foot) {
-          const foot = h("span", "foot");
-          foot.textContent = n.foot;
-          low.prepend(foot);
-        }
-        if (low.childElementCount) card.append(low);
-        card.style.setProperty("--chip", glass ? cssColor(n.color) : "color-mix(in srgb, currentColor 22%, transparent)");
-        card.style.setProperty("--chip-text", glass ? textOn(n.color, this) : "inherit");
-        if (!glass) Object.assign(card.style, { backgroundColor: cssColor(n.color), color: textOn(n.color, this) });
-        else card.style.color = "var(--primary-text-color, #15181c)";
-        bindPress(main, () => this._tap(n, card), () => n.tap && !this.preview && fire(this, "hass-more-info", { entityId: n.tap }));
-        return card;
-      });
-      if (!cards.length) {
-        const calm = h("p", "calm");
-        calm.textContent = this._items.length ? "Meldeleiste: gerade ist nichts los" : "Meldeleiste: noch nichts ausgewählt";
-        cards.push(calm);
-      }
-      this._box.replaceChildren(...cards);
+    if (this._fixed) {
+      // Die feste Leiste liegt über der Seite. An ihrem Platz im Dashboard bleibt nichts übrig.
+      if (!this.hidden || this._shown === undefined) this._show(false);
+      this._shown = false;
+      this._found = found;
+      if (!this._bar) this._bar = TafelMeldebar.of(this._view);
+      return this._bar.add(this);
     }
+    this._leave();
+    if (this.preview && this._config.fixed !== false && !this._inside) this._sample(found);
+    else this._cards(found);
     // Nichts los: Die Karte verschwindet samt Abstand. Beim Bearbeiten bleibt sie sichtbar.
-    const hide = !found.length && !this.preview;
-    if (hide !== this.hidden || this._shown === undefined) {
-      this._shown = !hide;
-      this.hidden = hide;
-      this.style.display = hide ? "none" : "";
-      fire(this, "card-visibility-changed", { value: !hide });
+    const show = !!found.length || !!this.preview;
+    if (show === this.hidden || this._shown === undefined) this._show(show);
+    this._shown = show;
+  }
+
+  /** Beim Bearbeiten: so sieht die Leiste auf großen und kleinen Bildschirmen aus. */
+  _sample(found) {
+    const real = found.length > 0;
+    const shown = real ? found : SAMPLE;
+    const key = `sample${noticeKey(shown)}`;
+    if (key === this._key) return;
+    this._key = key;
+    const c = this._config;
+    const note = (text) => {
+      const el = h("p", "note");
+      el.textContent = text;
+      return el;
+    };
+    const bar = (phone) => {
+      const el = noticeBar(shown, { config: c, phone, el: this });
+      el.classList.add("still");
+      return el;
+    };
+    this._box.replaceChildren(
+      ...(real ? [] : [note(this._items.length ? "Beispiel, gerade ist nichts los" : "Beispiel, noch nichts ausgewählt")]),
+      note("Tablet und Computer"), bar(false), note("Handy"), bar(true)
+    );
+  }
+
+  /** Einzelne Karten, zum Beispiel in einem Pop-up. */
+  _cards(found) {
+    const key = noticeKey(found);
+    if (key === this._key) return;
+    this._key = key;
+    const cards = noticeOrder(found).map((n) => this._card(n, this.hasAttribute("glass")));
+    if (!cards.length) {
+      const calm = h("p", "calm");
+      calm.textContent = this._items.length ? "Meldeleiste: gerade ist nichts los" : "Meldeleiste: noch nichts ausgewählt";
+      cards.push(calm);
     }
+    this._box.replaceChildren(...cards);
+  }
+
+  _ticker(n) {
+    const tick = h("button", "tick press", ico("mdi:check"));
+    tick.setAttribute("aria-label", `${n.name}: erledigt`);
+    tick.addEventListener("click", (e) => (e.stopPropagation(), !this.preview && this._dismiss(n)));
+    return tick;
+  }
+
+  _card(n, glass) {
+    const big = h("span", "big");
+    const name = h("span", "name");
+    const sub = h("span", "sub");
+    setText(name, n.name);
+    setText(big, n.big || "");
+    setText(sub, n.sub || "");
+    const main = h("button", "main press", ico(n.icon), h("span", "text", name, big, sub));
+    const top = h("div", "top", main);
+    const low = h("div", "low");
+    if (n.open) top.append(h("span", "go", ico("mdi:chevron-right")));
+    // Zu zweit ist oben kein Platz mehr, dann rückt der Haken nach unten.
+    if (n.tick) (n.half ? low : top).append(this._ticker(n));
+    const card = h("div", `card n ${n.half ? "half" : ""} ${n.x.type === "machine" ? "machine" : ""}`, top);
+    if (n.part !== undefined) {
+      const bar = h("i");
+      bar.style.width = `${n.part}%`;
+      card.append(h("div", "way", bar));
+    }
+    if (n.foot) {
+      const foot = h("span", "foot");
+      foot.textContent = n.foot;
+      low.prepend(foot);
+    }
+    if (low.childElementCount) card.append(low);
+    card.style.setProperty("--chip", glass ? cssColor(n.color) : "color-mix(in srgb, currentColor 22%, transparent)");
+    card.style.setProperty("--chip-text", glass ? textOn(n.color, this) : "inherit");
+    if (!glass) Object.assign(card.style, { backgroundColor: cssColor(n.color), color: textOn(n.color, this) });
+    else card.style.color = "var(--primary-text-color, #15181c)";
+    bindPress(main, () => this._tap(n, card), () => n.tap && !this.preview && fire(this, "hass-more-info", { entityId: n.tap }));
+    return card;
+  }
+}
+
+/* ---------- Feste Leiste am oberen Rand ---------- */
+
+const noticeKey = (found) => JSON.stringify(found.map((n) => [n.key, n.name, n.icon, n.color, n.big, n.sub, n.foot, n.short, n.part && Math.round(n.part), !!n.tick]));
+/** Maschinen zuerst und zu zweit nebeneinander. Bleibt eine übrig, bekommt sie die ganze Breite. */
+const noticeOrder = (found) => {
+  const pairs = found.filter((n) => n.half);
+  if (pairs.length % 2) pairs[pairs.length - 1].half = false;
+  return [...pairs, ...found.filter((n) => !pairs.includes(n))];
+};
+const SAMPLE = [
+  { x: { type: "machine" }, key: "1", icon: "mdi:washing-machine", color: BLUE, name: "Waschmaschine", big: "1 Std. 25 Min.", short: "1:25 Std.", part: 40 },
+  { x: { type: "machine" }, key: "2", icon: "mdi:tumble-dryer", color: GREEN, name: "Trockner", big: "Fertig", part: 100 },
+  { x: { type: "mail" }, key: "3", icon: "mdi:mailbox-up", color: YELLOW, name: "Post ist da", short: "Post", sub: "Seit 10:42 Uhr" },
+  { x: { type: "batteries" }, key: "4", icon: "mdi:battery-alert", color: RED, name: "2 Batterien leer", short: "2 leer", count: 2, sub: "2× AAA" },
+];
+const LOOKS = [[undefined, "Buttons"], ["color", "Farbig"], ["dark", "Dunkel"], ["blue", "Blau"]];
+/** Einzelne längliche Buttons, wenn keine der durchgehenden Leisten gewählt ist. */
+const barLook = (c) => (["color", "dark", "blue"].includes(c.look) ? c.look : undefined);
+
+const NOTICE_BAR_STYLE = `
+  .strip { display: flex; flex-wrap: wrap; overflow: hidden; border-radius: calc(22px * var(--s, 1)); box-shadow: 0 5px 16px rgba(0, 0, 0, .3); pointer-events: auto; }
+  .strip .cell { flex: 1 1 calc(190px * var(--s, 1)); min-width: 0; display: flex; align-items: center; gap: 4px; position: relative; padding-right: 10px; }
+  .strip .go1 { flex: 1; min-width: 0; min-height: calc(62px * var(--s, 1)); display: flex; align-items: center; gap: calc(11px * var(--s, 1)); text-align: left; padding: calc(8px * var(--s, 1)) 4px calc(8px * var(--s, 1)) 14px; }
+  .strip .go1:focus-visible { outline-offset: -4px; border-radius: 20px; }
+  .strip .dot { flex: none; width: calc(42px * var(--s, 1)); height: calc(42px * var(--s, 1)); border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--chip-text); }
+  .strip .dot ha-icon { --mdc-icon-size: calc(25px * var(--s, 1)); display: block; }
+  .strip .t { min-width: 0; flex: 1; } .strip .t span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(14px * var(--s, 1)); line-height: 1.3; }
+  .strip .t b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(17px * var(--s, 1)); font-weight: 700; line-height: 1.25; }
+  .strip .way { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; border-radius: 0; } .strip .way i { border-radius: 0; background: currentColor; opacity: .75; }
+  .strip.color .dot { background: none; color: inherit; width: calc(34px * var(--s, 1)); } .strip.color .dot ha-icon { --mdc-icon-size: calc(32px * var(--s, 1)); }
+  .strip.dark { background: #1d2a36; color: #fff; border: 1px solid #5b6b79; } .strip.blue { background: #cfe6fb; color: #15181c; border: 2px solid ${BLUE}; }
+  .strip.dark .way i, .strip.blue .way i { background: var(--chip); opacity: 1; } .strip.dark .way { background: #ffffff33; }
+  .strip .cell + .cell::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 1px; background: currentColor; opacity: .3; } .strip.color .cell + .cell::before { top: 0; bottom: 0; }
+  .strip.narrow .cell { flex: 1 1 calc(72px * var(--s, 1)); padding: 0; } .strip.narrow .go1 { flex-direction: column; justify-content: center; gap: 3px; text-align: center; padding: 8px 3px 9px; }
+  .strip.narrow .t { flex: none; width: 100%; } .strip.narrow .t b { font-size: calc(14px * var(--s, 1)); font-weight: 500; } .strip.narrow .dot { height: calc(34px * var(--s, 1)); width: calc(34px * var(--s, 1)); } .strip.narrow:not(.color) .dot ha-icon { --mdc-icon-size: calc(21px * var(--s, 1)); }
+  .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+  .pill { flex: 1 1 calc(200px * var(--s, 1)); max-width: 460px; min-width: 0; container-type: inline-size; position: relative; overflow: hidden; display: flex; align-items: center; pointer-events: auto; border-radius: calc(29px * var(--s, 1));
+    color: var(--primary-text-color, #15181c); background: color-mix(in srgb, var(--card-background-color, #fff) 82%, transparent); backdrop-filter: blur(14px) saturate(1.3); -webkit-backdrop-filter: blur(14px) saturate(1.3);
+    border: 1px solid color-mix(in srgb, var(--primary-text-color, #15181c) 28%, transparent); box-shadow: 0 4px 14px rgba(0, 0, 0, .28); }
+  .pill .go1 { flex: 1; min-width: 0; min-height: calc(56px * var(--s, 1)); display: flex; align-items: center; gap: calc(10px * var(--s, 1)); text-align: left; padding: 6px 12px 6px 7px; }
+  .pill .go1:focus-visible { outline-offset: -4px; border-radius: 27px; }
+  .pill .dot { flex: none; width: calc(42px * var(--s, 1)); height: calc(42px * var(--s, 1)); border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--chip-text); } .pill .dot ha-icon { --mdc-icon-size: calc(24px * var(--s, 1)); display: block; }
+  .pill .t { flex: 1; min-width: 0; } .pill .t span, .pill .t b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; } .pill .t span { font-size: calc(14px * var(--s, 1)); } .pill .t b { font-size: calc(16px * var(--s, 1)); font-weight: 700; }
+  .pill .side { display: none; flex: none; font-size: calc(14px * var(--s, 1)); } @container (min-width: 330px) { .pill .side { display: block; } }
+  .pill .tick { margin-right: 6px; } .pill .way { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; border-radius: 0; } .pill .way i { border-radius: 0; }
+  .pills.narrow .pill { flex-basis: 150px; }
+  .icons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 14px; }
+  .icons button { pointer-events: auto; position: relative; width: calc(48px * var(--s, 1)); height: calc(48px * var(--s, 1)); min-width: 44px; min-height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--chip-text); box-shadow: 0 0 0 2.5px var(--card-background-color, #fff), 0 4px 12px rgba(0, 0, 0, .5); }
+  .icons ha-icon { --mdc-icon-size: calc(27px * var(--s, 1)); display: block; }
+  .icons button.open { outline: 3px solid var(--primary-text-color, #15181c); outline-offset: 2.5px; }
+  .icons em { position: absolute; top: -5px; right: -7px; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px; font-style: normal; font-size: 13px; font-weight: 700; line-height: 22px; background: #fff; color: #15181c; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+  .still { pointer-events: none; } .still button { pointer-events: none; } .strip.still, .pills.still, .icons.still, .note { grid-column: 1 / -1; } .icons.still { padding: 4px 0 8px; } .note { margin: 0; font-size: 14px; text-align: center; color: var(--secondary-text-color, #555); }
+`;
+
+/** Zeichnet die Meldungen als Leiste oder, auf dem Handy, als kleine Symbole. */
+function noticeBar(found, { config, phone, el, onTap, tick, open }) {
+  const paint = (node, n) => {
+    node.style.setProperty("--chip", cssColor(n.color));
+    node.style.setProperty("--chip-text", textOn(n.color, el));
+  };
+  const label = (button, n) => {
+    button.setAttribute("aria-label", [n.name, n.big, n.sub].filter(Boolean).join(", "));
+    button.setAttribute("aria-expanded", String(open === n.key || open === "*"));
+    if (onTap) button.addEventListener("click", () => onTap(n));
+    return button;
+  };
+  if (phone && config.mobile !== "bar") {
+    return h("div", "icons", ...found.map((n) => {
+      const count = n.count > 1 && h("em");
+      if (count) count.textContent = n.count;
+      const b = label(h("button", `press ${open === n.key ? "open" : ""}`, ico(n.icon), count), n);
+      paint(b, n);
+      return b;
+    }));
+  }
+  const look = barLook(config);
+  if (!look) {
+    return h("div", `pills ${phone ? "narrow" : ""}`, ...found.map((n) => {
+      const [top, bottom] = [h("span"), h("b")];
+      setText(bottom, n.big || n.name);
+      setText(top, n.big ? n.name : n.sub);
+      const foot = n.foot && h("span", "side");
+      if (foot) foot.textContent = n.foot;
+      const main = h("button", "go1 press", h("span", "dot", ico(n.icon)), n.big ? h("span", "t", top, bottom) : h("span", "t", bottom, top), foot, n.open && h("span", "go", ico("mdi:chevron-right")));
+      main.setAttribute("aria-label", [n.name, n.big, n.foot || n.sub].filter(Boolean).join(", "));
+      const pill = h("div", "pill", main, n.tick && tick && tick(n));
+      if (onTap) main.addEventListener("click", () => onTap(n, pill));
+      if (n.part !== undefined && n.part < 100) {
+        const bar = h("i");
+        bar.style.width = `${n.part}%`;
+        pill.append(h("div", "way", bar));
+      }
+      paint(pill, n);
+      return pill;
+    }));
+  }
+  return h("div", `strip ${look} ${phone ? "narrow" : ""}`, ...found.map((n) => {
+    const small = h("span");
+    const big = h("b");
+    if (phone) setText(big, n.short || n.big || n.name);
+    else {
+      setText(big, n.big || n.name);
+      setText(small, n.big ? n.name : n.sub);
+    }
+    const cell = h("div", "cell", label(h("button", "go1 press", h("span", "dot", ico(n.icon)), n.big ? h("span", "t", !phone && small, big) : h("span", "t", big, !phone && small)), n));
+    if (!phone && found.length === 1 && n.foot) {
+      const foot = h("span");
+      foot.textContent = n.foot;
+      cell.querySelector(".t").append(foot);
+    }
+    if (!phone && found.length === 1 && n.tick && tick) cell.append(tick(n));
+    if (n.part !== undefined && n.part < 100) {
+      const bar = h("i");
+      bar.style.width = `${n.part}%`;
+      cell.append(h("div", "way", bar));
+    }
+    paint(cell, n);
+    if (look === "color") Object.assign(cell.style, { backgroundColor: cssColor(n.color), color: textOn(n.color, el) });
+    return cell;
+  }));
+}
+
+const noticeBars = new WeakMap();
+
+/** Eine Leiste je Ansicht. Liegen mehrere Meldeleisten auf der Seite, zeigt sie alles zusammen und nichts doppelt. */
+class TafelMeldebar {
+  static of(view) {
+    if (!noticeBars.has(view)) noticeBars.set(view, new TafelMeldebar(view));
+    return noticeBars.get(view);
+  }
+
+  constructor(view) {
+    this.view = view;
+    this.cards = new Set();
+    this._place = () => this.place();
+    this._outside = (e) => {
+      const path = e.composedPath();
+      if (this.open && !path.includes(this.el) && !path.some((x) => x instanceof TafelPopup)) this.toggle();
+    };
+    this._keys = (e) => e.key === "Escape" && this.open && !(TafelPopup.current && !TafelPopup.current._closed) && this.toggle();
+  }
+
+  add(card) {
+    this.cards.add(card);
+    this.draw();
+  }
+
+  remove(card) {
+    this.cards.delete(card);
+    this.draw();
+  }
+
+  toggle(key) {
+    this.open = this.open === key ? undefined : key;
+    this.draw();
+  }
+
+  draw() {
+    const cards = [...this.cards].filter((c) => c._found.length && c._allowed());
+    const seen = new Set();
+    const found = noticeOrder(cards.flatMap((c) => c._found.map((n) => ({ ...n, card: c }))).filter((n) => !seen.has(n.key) && seen.add(n.key)));
+    if (!found.length) return this.clear();
+    const { _config: config } = cards[0];
+    const phone = window.innerWidth < 600;
+    const icons = phone && config.mobile !== "bar";
+    const pills = !icons && !barLook(config);
+    if (this.open && (icons ? !found.some((n) => n.key === this.open) : pills || this.open !== "*")) this.open = undefined;
+    if (!this.el) this.build();
+    const key = [noticeKey(found), config.look, config.size, config.mobile, phone, this.open].join();
+    if (key !== this.key) {
+      this.key = key;
+      this.el.style.setProperty("--s", sizeOf(config.size));
+      this.top.replaceChildren(noticeBar(found, { config, phone, el: this.el, open: this.open, onTap: (n, node) => (pills ? n.card._tap(n, node) : this.toggle(icons ? n.key : "*")), tick: (n) => n.card._ticker(n) }));
+      const shown = !this.open ? [] : icons ? found.filter((n) => n.key === this.open).map((n) => ({ ...n, half: false })) : found;
+      this.el.toggleAttribute("glass", !icons);
+      this.panel.className = `all panel ${icons ? "" : "sheet"}`;
+      this.panel.hidden = !shown.length;
+      this.panel.replaceChildren(...shown.map((n) => n.card._card(n, !icons)));
+    }
+    this.place();
+  }
+
+  build() {
+    this.el = h("div");
+    this.el.className = "tafel-meldebar";
+    const style = document.createElement("style");
+    style.textContent = STYLE + NOTICE_STYLE + NOTICE_BAR_STYLE + `
+      :host { position: fixed; z-index: 4; pointer-events: none; font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+      .panel { pointer-events: auto; margin-top: 10px; overflow-y: auto; overscroll-behavior: contain; border-radius: 24px; }
+      .panel .card { box-shadow: 0 6px 20px rgba(0, 0, 0, .35); } .panel.sheet .card { box-shadow: none; }
+      .panel.sheet { max-width: 760px; margin-left: auto; margin-right: auto; padding: 12px; background: var(--card-background-color, #fff); box-shadow: 0 8px 28px rgba(0, 0, 0, .4); }`;
+    this.top = h("div");
+    this.panel = h("div", "all panel");
+    this.el.attachShadow({ mode: "open" }).append(style, this.top, this.panel);
+    const root = document.querySelector("home-assistant");
+    ((root && root.shadowRoot) || document.body).appendChild(this.el);
+    window.addEventListener("resize", this._place);
+    window.addEventListener("pointerdown", this._outside, true);
+    window.addEventListener("keydown", this._keys);
+    this.watch = new ResizeObserver(this._place);
+    this.watch.observe(this.view);
+    this.watch.observe(this.top);
+  }
+
+  /** Unter der Kopfzeile, so breit wie die Ansicht. Die Karten darunter rücken nach. */
+  place() {
+    if (!this.el) return;
+    const phone = window.innerWidth < 600;
+    if (this.wasPhone !== undefined && this.wasPhone !== phone) {
+      this.wasPhone = phone;
+      return this.draw();
+    }
+    this.wasPhone = phone;
+    const root = closestDeep(this.view, "hui-root");
+    const head = root && root.shadowRoot && root.shadowRoot.querySelector(".header");
+    const from = Math.max(0, head ? head.getBoundingClientRect().bottom : 0);
+    const rect = this.view.getBoundingClientRect();
+    Object.assign(this.el.style, { top: `${from + 8}px`, left: `${rect.left + 8}px`, right: `${Math.max(0, document.documentElement.clientWidth - rect.right) + 8}px` });
+    const height = this.top.offsetHeight;
+    this.panel.style.maxHeight = `${Math.max(160, window.innerHeight - from - height - 34)}px`;
+    const space = `${height + 10}px`;
+    if (this.view.style.paddingTop !== space) this.view.style.paddingTop = space;
+  }
+
+  clear() {
+    if (!this.el) return;
+    window.removeEventListener("resize", this._place);
+    window.removeEventListener("pointerdown", this._outside, true);
+    window.removeEventListener("keydown", this._keys);
+    this.watch.disconnect();
+    this.el.remove();
+    this.view.style.paddingTop = "";
+    this.el = this.key = this.open = this.wasPhone = undefined;
   }
 }
 
@@ -2918,6 +3229,20 @@ const BAR_STYLE = `
   :host([glass]) .bar .btn { color: var(--primary-text-color, #15181c); background: color-mix(in srgb, var(--card-background-color, #fff) 40%, transparent);
     box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary-text-color, #15181c) 45%, transparent); }
   :host(.fixed) .bar { position: fixed; z-index: 4; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); left: 8px; right: 8px; }
+  .fab, .dim { display: none; }
+  :host(.menu) .fab { position: fixed; z-index: 6; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 62px; height: 62px; padding: 0; border-radius: 50%; display: grid; place-items: center;
+    } .fab { box-shadow: 0 0 0 2.5px var(--card-background-color, #fff), 0 5px 16px rgba(0, 0, 0, .5); } .fab ha-icon { --mdc-icon-size: 31px; display: block; }
+  :host(.menu.open) .dim { display: block; position: fixed; inset: 0; z-index: 5; background: rgba(0, 0, 0, .45); }
+  :host(.menu) .bar { display: none; }
+  :host(.menu.open) .bar { z-index: 6; bottom: calc(90px + env(safe-area-inset-bottom, 0px)); max-height: calc(100dvh - 190px); overflow-y: auto; overscroll-behavior: contain; }
+  :host(.menu.open) .bar .btn, :host([glass].menu.open) .bar .btn { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  :host(.menu.open.tiles) .bar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 14px; border-radius: 26px; background: var(--card-background-color, #fff); box-shadow: 0 8px 28px rgba(0, 0, 0, .45); }
+  :host(.menu.open.tiles) .bar .btn { flex-direction: column; gap: 5px; height: auto; min-height: calc(82px * var(--s, 1)); min-width: 0; padding: 9px 4px; }
+  :host(.menu.open.tiles) .bar .btn > span { max-width: 100%; font-size: calc(14px * var(--s, 1)); } :host(.menu.open.tiles) .bar .btn ha-icon { --mdc-icon-size: calc(29px * var(--s, 1)); }
+  :host(.menu.open.rows) .bar { display: flex; flex-direction: column; align-items: flex-end; gap: 9px; padding: 4px 6px; }
+  :host(.menu.open.rows) .bar .btn { flex: none; flex-direction: row-reverse; height: calc(50px * var(--s, 1)); border-radius: 25px; padding: 0 16px 0 20px; box-shadow: 0 3px 10px rgba(0, 0, 0, .35); }
+  :host([glass].menu.open.rows) .bar .btn { background: var(--card-background-color, #fff); }
+  :host([icons].menu) .bar .btn ha-icon:not([hidden]) + span { display: inline; }
 `;
 
 /** Nächstes Element im Baum, auch über Shadow-Roots hinweg. */
@@ -2973,9 +3298,25 @@ class TafelRaumleiste extends TafelBase {
     this._bar.style.setProperty("--tafel-blur", `${Number(config.blur ?? 5)}px`);
     const style = document.createElement("style");
     style.textContent = STYLE + BAR_STYLE;
-    this.shadowRoot.replaceChildren(style, this._bar);
+    this._fab = h("button", "fab press", ico("mdi:floor-plan"));
+    Object.assign(this._fab.style, { backgroundColor: cssColor(config.color || BLUE), color: textOn(config.color || BLUE, this) });
+    this._fab.addEventListener("click", () => this._menu(!this.classList.contains("open")));
+    const dim = h("div", "dim");
+    dim.addEventListener("click", () => this._menu(false));
+    // Nach der Wahl eines Raums klappt das Menü zu. Das Pop-up soll vorher noch wissen, wo der Button war.
+    this._bar.addEventListener("click", (e) => e.target.closest(".btn") && setTimeout(() => this._menu(false)), true);
+    this.shadowRoot.replaceChildren(style, dim, this._bar, this._fab);
+    this._menu(false);
     if (this._hass) this._update();
     if (this.isConnected) this._position();
+  }
+
+  /** Knopf auf dem Handy: Räume auf- und zuklappen. */
+  _menu(open) {
+    this.classList.toggle("open", open);
+    this._fab.firstChild.icon = open ? "mdi:close" : "mdi:floor-plan";
+    this._fab.setAttribute("aria-label", open ? "Räume schließen" : "Räume");
+    this._fab.setAttribute("aria-expanded", String(open));
   }
 
   // Home Assistant setzt preview im Bearbeitungsmodus und in der Editor-Vorschau.
@@ -3004,13 +3345,17 @@ class TafelRaumleiste extends TafelBase {
     window.addEventListener("resize", this._place);
     this._ro = new ResizeObserver(this._place);
     if (this._view) this._ro.observe(this._view);
+    this._keys = (e) => e.key === "Escape" && this._menu(false);
+    window.addEventListener("keydown", this._keys);
     this._position();
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("resize", this._place);
+    window.removeEventListener("keydown", this._keys);
     if (this._ro) this._ro.disconnect();
+    this._menu(false);
     this._releaseSpace();
   }
 
@@ -3034,6 +3379,11 @@ class TafelRaumleiste extends TafelBase {
     // Außerhalb einer Ansicht (Kartenauswahl, Fenster) nie fest, sonst verdeckt sie dort die Bedienung.
     const fixed = !!this._view && !this._preview && this._config.fixed !== false;
     this.classList.toggle("fixed", fixed);
+    const menu = fixed && window.innerWidth < 600 && this._config.mobile !== "bar";
+    this.classList.toggle("menu", menu);
+    this.classList.toggle("rows", this._config.menu === "list");
+    this.classList.toggle("tiles", this._config.menu !== "list");
+    if (!menu) this._menu(false);
     this._releaseSpace();
     this._bar.style.left = this._bar.style.right = "";
     if (!fixed) return;
@@ -4217,16 +4567,25 @@ class TafelEditor extends HTMLElement {
     const c = this._get(path);
     const at = [...path, "items"];
     const items = list(c.items);
+    const inside = path.length > 0;
+    const top = !inside && c.fixed !== false;
     return {
       title: "Meldeleiste",
       back: !path.length && JSON.stringify(items) === JSON.stringify(TafelMeldungen.getStubConfig().items) && Object.keys(c).every((k) => ["type", "items", ...OUTER].includes(k)) ? this._toKinds() : undefined,
       content: [
         this._listPreview(path),
-        txt("p", "hint", "Ist nichts los, verschwindet die ganze Leiste. Zieh sie im Dashboard an die erste Stelle, dann steht sie immer oben."),
+        txt("p", "hint", inside ? "Ist nichts los, verschwindet die ganze Leiste." : c.fixed === false ? "Ist nichts los, verschwindet die Leiste. Sie steht dort, wo du sie im Dashboard hinziehst." : "Steht von selbst ganz oben, egal wo die Karte im Dashboard liegt. Ist nichts los, ist sie weg."),
         ...items.map((x, i) => this._row(x.type === "machine" ? x.icon || machineIcon(noticeName(this._hass, x)) : x.icon || (NOTICE[x.type] || NOTICE.custom).icon, noticeName(this._hass, x), x.type === "machine" ? this._doorInfo(x) : (NOTICE[x.type] || NOTICE.custom).sub, () => this._go("notice", { path: [...at, i] }))),
         this._row("mdi:plus", "Meldung hinzufügen", "Maschine, Post, Batterie …", () => this._go("addnotice", { path: at }), { end: "" }),
+        ...(top ? [
+          txt("h3", "", "Aussehen der Leiste"),
+          this._segment(LOOKS, barLook(c), (v) => this._set([...path, "look"], v)),
+          txt("h3", "", "Auf dem Handy"),
+          this._segment([[undefined, "Kleine Symbole"], ["bar", "Wie am Computer"]], c.mobile === "bar" ? "bar" : undefined, (v) => this._set([...path, "mobile"], v)),
+        ] : []),
         ...this._sizePick("Größe", path, "size"),
-        ...this._listStyle(path),
+        ...(top ? [] : this._listStyle(path)),
+        !inside && this._check("Immer ganz oben stehen lassen", c.fixed !== false, (on) => this._set([...path, "fixed"], on ? undefined : false)),
         path.length > 0 && this._widthAndPlace(path),
       ],
     };
@@ -5428,6 +5787,10 @@ class TafelEditor extends HTMLElement {
         txt("p", "hint", "Tippe auf einen Raum, um sein Pop-up zu gestalten. Gedrückt halten verschiebt ihn."),
         this._row("mdi:swap-vertical", "Reihenfolge", "Räume sortieren", () => this._go("order")),
         this._row("mdi:arrow-expand-vertical", "Größe", "Höhe und Beschriftung, auch nur fürs Handy", () => this._go("barsize")),
+        c.fixed !== false && txt("h3", "", "Auf dem Handy"),
+        c.fixed !== false && this._segment([[undefined, "Knopf unten rechts"], ["bar", "Leiste"]], c.mobile === "bar" ? "bar" : undefined, (v) => this._set(["mobile"], v)),
+        c.fixed !== false && c.mobile !== "bar" && txt("h3", "", "Räume aufgeklappt als"),
+        c.fixed !== false && c.mobile !== "bar" && this._segment([[undefined, "Kacheln"], ["list", "Liste"]], c.menu === "list" ? "list" : undefined, (v) => this._set(["menu"], v)),
         this._row("mdi:palette", "Farben der Leiste", `${c.style === "glass" && !c.color ? "Glas" : colorName(c.color || BLUE)}, bei Licht an ${colorName(c.active_color || YELLOW)}`, () => this._go("barcolors")),
         txt("h3", "", "Aussehen"),
         this._segment([[undefined, "Farbig"], ["glass", "Glas"]], c.style, (v) => this._set([], setAt(setAt(c, ["style"], v), ["color"], v ? undefined : c.color))),

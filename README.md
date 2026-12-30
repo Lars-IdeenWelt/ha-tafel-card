@@ -222,12 +222,16 @@ Bedient die Integration [Raumheizung](https://github.com/Lars-IdeenWelt/ha-raumh
 
 ![Meldeleiste](bilder/meldeleiste.png)
 
-Zeigt nur, was gerade los ist, und verschwindet sonst ganz. Am besten steht sie als erste Karte im Dashboard. Beim Bearbeiten bleibt sie sichtbar.
+Zeigt nur, was gerade los ist, und verschwindet sonst ganz. Sie steht von selbst fest am oberen Rand und geht über alle Spalten, egal wo die Karte im Dashboard liegt. Auf dem Handy erscheinen nur kleine Symbole, ein Tipp darauf zeigt den Rest. Liegen mehrere Meldeleisten in einer Ansicht, erscheint alles zusammen und nichts doppelt. Beim Bearbeiten zeigt die Karte ein Beispiel. In einem Pop-up stehen die Meldungen als einzelne Karten.
 
 | Option | Bedeutung |
 |---|---|
 | `items` | Liste der Meldungen, siehe unten |
-| `style`, `size` | `solid` für farbige Karten, `small`, `large` oder Prozent |
+| `look` | Aussehen auf Tablet und Computer: ohne Angabe einzelne Buttons, sonst eine durchgehende Leiste, `color` (jede Meldung in ihrer Farbe), `dark` oder `blue` |
+| `mobile` | `bar`: auch auf dem Handy wie am Computer statt kleiner Symbole |
+| `size` | `small`, `large` oder Prozent |
+| `fixed` | `false`: einzelne Karten dort, wo die Karte im Dashboard liegt |
+| `style` | Nur mit `fixed: false` und in Pop-ups. `solid`: farbige Karten |
 
 Jede Meldung hat einen `type` und auf Wunsch `name`, `icon` und `color`:
 
@@ -344,6 +348,8 @@ rooms:
 | `labels` | `none`: nur Symbole, `desktop`: Namen nur auf großen Bildschirmen |
 | `opacity` | Deckkraft in Prozent, 10 bis 100 (Standard 74) |
 | `blur` | Unschärfe dahinter in Pixeln (Standard 5) |
-| `fixed` | `false`: Leiste scrollt mit |
+| `mobile` | Auf dem Handy ist die Leiste ein runder Knopf unten rechts, der die Räume aufklappt. `bar`: auch dort als Leiste |
+| `menu` | `list`: Räume nach dem Aufklappen untereinander, sonst als Kacheln |
+| `fixed` | `false`: Leiste scrollt mit, auf dem Handy dann ohne Knopf |
 
 `navigation_path` mit `#…` öffnet auch Pop-ups von Bubble Card mit demselben Hash. Ohne `tap_action` schaltet ein Raum mit `entity` direkt das Licht.
